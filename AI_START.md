@@ -1,31 +1,23 @@
 # AI 任务入口
 
-## 1 确定本次任务
+> **核心主线（日常批次只跑这一条）**：
+> 1. **加载本机硬红线与 Profile**：若本机存在 `.local/HARD_RULES.md`、`.local/project_profile.json`、`.local/tree_standards.json` 及定稿范本 `.docx`，开工先读它们，不要先翻 200KB 历史档案。
+> 2. **一键流水线与零错交付门禁**：用 `tools/run_batch.py stage1` 一次出全**阶段一预制三件套**，用 `tools/fact_audit.py` + `tools/intake_preflight.py` 做确定性核查与看图，待定稿后用 `tools/run_batch.py stage2` 回填并过 **`tools/batch_lint.py` 0 ERROR**（退出码 0 才允许交付）。
+> **严禁**复制旧交付批次后再手写一次性修补脚本。
 
-先从用户要求和本批资料确认项目、批次、有效版本、审核类别、审核阶段、原件、输出位置及适用依据。用户提供既有意见时核清是完整清单还是补充事项。用户有自己的标题、定稿或打印约定时按其要求处理。所需规则、句式和空白母版可从本库选择。无法确定且影响结论的事项列待核，继续其他可核部分。
+## 1 默认两阶段主线（推荐）
 
-历史成果复核保持原文件，只读检查并另列建议。新任务从本次资料建立事实记录，范例只提供写法。
-
-## 2 按范围读取
-
-| 用户任务 | 本次必读 | 交付 |
+| 阶段 | 命令与动作 | 输出产物 |
 |---|---|---|
-| 只制表、意见留空 | [格式](rules/format.md)、[模板清单](templates/template_manifest.json) | 两张表及内容待核说明 |
-| 完整审核 | [审核方法](rules/audit.md)、对应检查目录、[格式](rules/format.md)、[对应句式](catalog/opinions.md) | 审核表、符合性表、按阶段的意见、一个内部底稿 |
-| 复核已有意见/人工稿 | 审核方法、格式、相关句式 | 逐条回源结果与修订建议 |
-| 限定算术或政策专项 | 审核方法中的专项边界及对应检查项 | 约定范围的复核报告，不宣称整批通过 |
-| 多 Agent 自动执行 | 上述规则＋[工作流](workflow.md)，各角色读取 [roles/](roles/) 对应入口 | 逐批交接与明确完成状态 |
+| **阶段一：预制停靠** | `python tools/run_batch.py stage1 --source <原件目录或zip> --out <成果目录> --work <工作底稿目录> [--profile ...] [--standards ...] [--recalc wps\|excel\|none]` | 补偿审核表、仅勾收件的 `征地拆迁资料符合性核查表（改）.xlsx`、`--blank-findings` 待补充意见 Word、确定性底稿 `fact_audit_report.md/.json`、可复用 `table_spec.json`/`opinion_spec.json`/`checklist_spec.json`；过 `batch_lint` 0 ERROR 后**立即停靠汇报** |
+| **实审与核对** | 查看 `fact_audit_report.md`（算术、跨表勾稽、竹果木单价/上限、非农用地青苗、身份证/账号/电话校验与跨卷冲突）＋运行 `tools/intake_preflight.py` 并行看图（每轮 4–8 页）、逐页看协议/签章/开户证明/红线图 | 已回源确认的实质意见清单、`×` 联动条目及必要审核表调整 |
+| **阶段二：定稿重算** | `python tools/run_batch.py stage2 --work <工作底稿目录> --out <成果目录> --findings <意见清单.md或.json> [--profile ...] [--rebuild-table --recalc wps] [--force]` | 正式审核意见 Word（参照用户最近一份定稿 `.docx` 文笔）、同步 `×` 核查表、终版审核表，经 `batch_lint.py` 清零 `ERROR` 后交付。三件套一律落在本次 `--out`；默认拒绝覆盖已有目标，`--force` 只放行本次登记且哈希未变的自动稿，人工改动与未登记文件须另存新目录；未给 `--findings` 时意见保持“待补充” |
 
-检查目录的 `module` 为 common、land、crop、tree、pond、building、decoration、ancillary、grave、facility、business、payment；以实际目录值为准。`FULL / DOCUMENT / ARITHMETIC / POLICY` 表示范围，`INITIAL / PAYMENT / SETTLEMENT` 表示阶段。非程序任务也用这些边界辨明范围，不强制建立 JSON 台账。
+## 2 核心工具与参考范围
 
-## 3 逐项执行与交付
-
-先枚举来源文件、页、行与对象，再双向对应费用。土地批次按[审核方法 §6.2](rules/audit.md#62-道路坑塘建设用地与青苗)回查建设用地、其他农用地和全宗计青苗的地块。正常项和问题项都留定位。按[制表格式](rules/format.md)生成候选，土地审核表在原汇总表和明细表上直接分页。按实际使用的软件重算、保存、重新打开再检查逐页输出；收件勾选与内容已核分别记录。
-
-以用户最近定稿的同类意见为文笔和版式参照，从本批原件核实事项。参考[正文写法](rules/format.md#7-两份意见)写原值对照与补正动作。用户的参考意见是线索；用户已确认的完整清单和删改按其确认范围处理。输出前替换全部占位符并读回实际标题、页眉。
-
-交付列明实际覆盖、未核对象/费用、原因和下一步。只制表、初稿已交付、核实未完成、待人工判断、验收完成分别表述。实际打印和独立复核未做时明确未验证。
-
-## 无法访问其他文件时
-
-读取 [AI_README.md](AI_README.md) 合订文本；母版仍需要下载。无法获取规则或原件的部分列缺口，继续可执行范围。
+- **日常主线只用这 7 个工具**：`tools/run_batch.py`、`tools/fact_audit.py`、`tools/intake_preflight.py`、`tools/build_audit_table.py`、`tools/fill_checklist.py`、`tools/render_opinion.py`、`tools/batch_lint.py`（底层辅助：`tools/land_summary.py`）。
+- **两个按需调用的修复工具**：`tools/audit_ref_repair.py`（清除已整块删除板块的残留断引用，拒绝未知布局、仍存在的板块、板块内手打值，并保留仍读板块外金额的公式）、`tools/wps_recalc.py`（变更成果的 WPS 重算读回与逐表导 PDF；无公式的成果用 `--export-only` 只读导出，保证页图与交付字节对应）。两者只在确需处理这类残留或重算取证时调用，不进日常主线。
+- **阶段一停靠的边界**：自动抽表目前只支持 `land`。`building`／`grave` 批次缺显式 `--table-spec` 时，`stage1` 会写出待核模板并返回 `pending_table_spec`（退出码 3），**三件套尚未生成，不得称为“阶段一完成”**；补齐 `rows` 后带 `--table-spec` 重跑。
+- **历史多代理 / 台账 / 独立打印检查工具**（`workflow_state.py`、`ledger_check.py`、`check_outputs.py`、`print_layout.py`、`print_check.py`、`office_export.py`、`roles/*.md`、`contracts/land_audit.schema.json`）**已归档退居专项备选**，仅在用户明确要求多代理台账或特殊打印验收时才启用，日常不要引入。
+- **按任务读最小规则**：实审方法与待核边界见 [审核方法](rules/audit.md) 与 [制表格式](rules/format.md)；母版索引见 [模板清单](templates/template_manifest.json)；工具参数见 [工具规程](docs/tools.md)；意见参照优先看用户最近一份同类定稿 `.docx`，[句式目录](catalog/opinions.md) 按需查用。
+- **核心交付铁律**：待核不用 `0` 替代；不改送审原值；大额核减或红线/图件口径分歧先向用户确认再改表；历史成果复核保持原文件只读；无法访问其他文件时备查 [AI_README.md](AI_README.md)。

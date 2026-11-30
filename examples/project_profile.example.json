@@ -1,0 +1,247 @@
+{
+  "schema_version": "1.0",
+  "project": {
+    "full_name": "示例高速公路项目",
+    "short_name": "示例高速",
+    "client_name": "示例建设单位",
+    "competent_authority": "示例主管部门",
+    "segments": [
+      "东段",
+      "西段"
+    ]
+  },
+  "naming": {
+    "conjunction_rule": "two_ji_three_dunhao",
+    "pond_counts_as_crop_in_title": true,
+    "forbidden_name_terms": [
+      "鱼塘搬迁"
+    ],
+    "category_rules": {
+      "land": {
+        "opinion_category": "征收土地补偿",
+        "table_category": "征收土地补偿",
+        "title_split_mode": "two_item",
+        "title_line2_suffix": "征收土地补偿",
+        "title_line3": "的审核意见",
+        "cover_line2_suffix": "",
+        "cover_line3": "征收土地补偿"
+      },
+      "land+crop": {
+        "opinion_category": "征收土地及基础青苗补偿",
+        "table_category": "征收土地及基础青苗补偿",
+        "title_split_mode": "two_item",
+        "title_line2_suffix": "征收土地及基础青苗补偿",
+        "title_line3": "的审核意见",
+        "cover_line2_suffix": "",
+        "cover_line3": "征收土地及基础青苗补偿"
+      },
+      "land+pond": {
+        "opinion_category": "征收土地及基础青苗补偿",
+        "table_category": "征收土地及基础青苗补偿",
+        "title_split_mode": "two_item",
+        "title_line2_suffix": "征收土地及基础青苗补偿",
+        "title_line3": "的审核意见",
+        "cover_line2_suffix": "",
+        "cover_line3": "征收土地及基础青苗补偿"
+      },
+      "land+crop+pond": {
+        "opinion_category": "征收土地及基础青苗补偿",
+        "table_category": "征收土地及基础青苗补偿",
+        "title_split_mode": "two_item",
+        "title_line2_suffix": "征收土地及基础青苗补偿",
+        "title_line3": "的审核意见",
+        "cover_line2_suffix": "",
+        "cover_line3": "征收土地及基础青苗补偿"
+      },
+      "land+tree": {
+        "opinion_category": "征收土地及地上竹果木补偿",
+        "table_category": "征收土地及地上竹果木补偿",
+        "title_split_mode": "two_item",
+        "title_line2_suffix": "征收土地及地上竹果木补偿",
+        "title_line3": "的审核意见",
+        "cover_line2_suffix": "",
+        "cover_line3": "征收土地及地上竹果木补偿"
+      },
+      "land+crop+tree": {
+        "opinion_category": "征收土地、基础青苗及地上竹果木补偿",
+        "table_category": "征收土地、基础青苗及地上竹果木补偿",
+        "title_split_mode": "three_item",
+        "title_line2_suffix": "征收土地、基础青苗",
+        "title_line3": "及地上竹果木补偿的审核意见",
+        "cover_line2_suffix": "征收土地、基础青苗",
+        "cover_line3": "及地上竹果木补偿"
+      },
+      "land+pond+tree": {
+        "opinion_category": "征收土地、基础青苗及地上竹果木补偿",
+        "table_category": "征收土地、基础青苗及地上竹果木补偿",
+        "title_split_mode": "three_item",
+        "title_line2_suffix": "征收土地、基础青苗",
+        "title_line3": "及地上竹果木补偿的审核意见",
+        "cover_line2_suffix": "征收土地、基础青苗",
+        "cover_line3": "及地上竹果木补偿"
+      },
+      "land+crop+pond+tree": {
+        "opinion_category": "征收土地、基础青苗及地上竹果木补偿",
+        "table_category": "征收土地、基础青苗及地上竹果木补偿",
+        "title_split_mode": "three_item",
+        "title_line2_suffix": "征收土地、基础青苗",
+        "title_line3": "及地上竹果木补偿的审核意见",
+        "cover_line2_suffix": "征收土地、基础青苗",
+        "cover_line3": "及地上竹果木补偿"
+      },
+      "building": {
+        "opinion_category": "地上构建物补偿",
+        "table_category": "地上构建物补偿",
+        "title_split_mode": "two_item",
+        "title_line2_suffix": "地上构建物补偿",
+        "title_line3": "的审核意见",
+        "cover_line2_suffix": "",
+        "cover_line3": "地上构建物补偿"
+      },
+      "grave": {
+        "opinion_category": "坟墓迁移补偿",
+        "table_category": "坟墓迁移补偿",
+        "title_split_mode": "two_item",
+        "title_line2_suffix": "坟墓迁移补偿",
+        "title_line3": "的审核意见",
+        "cover_line2_suffix": "",
+        "cover_line3": "坟墓迁移补偿"
+      }
+    }
+  },
+  "opinion": {
+    "entrust_template": "受贵单位委托，我公司对{project_full_name}{underline_target}进行了审核，审核情况如下：",
+    "entrust_underline_template": "{batch}{category}请款资料",
+    "payment_date_style": "chinese",
+    "initial_date_style": "arabic",
+    "amount_zero_conclusion": "审核无增减",
+    "allowed_zero_conclusions": [
+      "审核无增减",
+      "无增减"
+    ],
+    "fixed_clauses": [
+      {
+        "id": "redline_stamp",
+        "when_categories": [
+          "land",
+          "pond",
+          "grave"
+        ],
+        "text": "征收土地红线图未加盖测绘公司的公章，请完善。"
+      },
+      {
+        "id": "building_report_stamp",
+        "when_categories": [
+          "building"
+        ],
+        "text": "房屋成果报告未加盖测绘公司公章，请补盖。"
+      }
+    ],
+    "suppressed_findings": [
+      {
+        "id": "id_expiry",
+        "label": "身份证有效期过期",
+        "patterns": [
+          "身份证有效期",
+          "证件.*(?:过期|到期)",
+          "有效期.*(?:过期|到期)"
+        ],
+        "note": "身份证有效期不写入正式意见，仅留内部底稿。"
+      },
+      {
+        "id": "blank_sign_date",
+        "label": "协议签署日期空白",
+        "patterns": [
+          "签署日期.*(?:空白|未填|留白)",
+          "签名日期.*(?:空白|未填|留白)",
+          "签订日期.*(?:空白|未填|留白)"
+        ],
+        "note": "协议签署日期空白不写入正式意见，仅留内部底稿。"
+      }
+    ],
+    "forbidden_text_patterns": {
+      "卷名简写": "(?:土地协议|青苗|鱼塘|坟墓协议|权属人协议书?)卷P?\\d+",
+      "模糊对照无数字": "低于此数|高于此数|少于此数|多于此数",
+      "不规范结论词": "无核减",
+      "不规范错填词": "错写|错打",
+      "不规范结尾词": "请修正|请核实补充|请核实更正"
+    },
+    "crop_basis_keywords": [
+      "地上青苗征收补偿协议"
+    ],
+    "pond_basis_keywords": [
+      "鱼塘补偿协议"
+    ]
+  },
+  "checklist": {
+    "competent_authority": "示例主管部门",
+    "hide_row39_when_no_land_crop": true,
+    "clear_template_notes": true,
+    "direct_print": true,
+    "scan_only_rows": [
+      10,
+      11,
+      14,
+      15,
+      16,
+      19,
+      20,
+      25,
+      26,
+      27,
+      31,
+      32,
+      33,
+      34,
+      38,
+      39,
+      41,
+      42,
+      43,
+      45,
+      47,
+      48,
+      49,
+      50,
+      52,
+      54,
+      55,
+      56,
+      60,
+      62,
+      63,
+      64,
+      65,
+      68,
+      70,
+      71,
+      72,
+      73
+    ],
+    "summary_row_by_group": {
+      "INITIAL": {
+        "land": 22,
+        "building": 28,
+        "grave": 35
+      },
+      "PAYMENT": {
+        "land": 58,
+        "building": 66,
+        "grave": 74
+      },
+      "SETTLEMENT": {
+        "land": 58,
+        "building": 66,
+        "grave": 74
+      }
+    }
+  },
+  "summary_table": {
+    "merge_same_village": true,
+    "uniform_row_height_pt": 40,
+    "header_font_name": "宋体",
+    "header_font_size_pt": 22,
+    "body_font_size_pt": 12,
+    "reserve_land_rounding": "follow_submission"
+  }
+}

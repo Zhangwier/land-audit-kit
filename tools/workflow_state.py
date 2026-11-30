@@ -112,11 +112,17 @@ def init(run_dir, spec):
             if not inputs:
                 raise ValueError("每批至少登记一个原件文件作为版本依据")
             outputs = {k: absolute(v) for k, v in item["outputs"].items()}
-            if set(outputs) != {"audit", "materials", "opinion"}:
+            delivery_scope = item.get("delivery_scope", spec.get("delivery_scope", "batch"))
+            if delivery_scope not in {"batch", "review"}:
+                raise ValueError("未知交付范围")
+            if delivery_scope == "review" and set(outputs) != {"review", "opinion"}:
+                raise ValueError("复核成果清单须明确 review 台账及 opinion 复核报告")
+            if delivery_scope == "batch" and set(outputs) != {"audit", "materials", "opinion"}:
                 raise ValueError("成果清单须明确两表和 Word：audit/materials/opinion")
             if set(outputs.values()) & set(inputs):
                 raise ValueError("成果路径与原件重合")
             state["batches"][bid] = {"id": bid, "name": item["name"], "inputs": inputs,
+                "delivery_scope": delivery_scope,
                 "info": absolute(item["info"]), "output_paths": outputs,
                 "user_records": bool(item.get("user_records", False)),
                 "initial_existing": {p: digest(p) for p in outputs.values() if Path(p).is_file()},
@@ -321,6 +327,8 @@ def record(run_dir, event):
             if not artifacts or event.get("pending"):
                 raise ValueError("有未核事项或没有交接文件，不能标记完成")
             required_kinds = {"table": ("audit", "materials"), "writer": ("opinion",)}.get(role, ())
+            if batch.get("delivery_scope") == "review" and role == "table":
+                required_kinds = ("review",)
             for kind in required_kinds:
                 target = batch["output_paths"].get(kind)
                 published = batch["published"].get(target, {})

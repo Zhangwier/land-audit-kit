@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "version": "1.1.0",
+  "version": "1.2.0",
   "files": [
     {
       "path": ".gitattributes",
@@ -19,37 +19,42 @@
     },
     {
       "path": "AGENTS.md",
-      "sha256": "2c36750a340366dbd5b121b736922f3571ade146ab9d899ddc3f88fd220e6d58",
+      "sha256": "201583634b9e314b569d9c9d461a4f5fd5dd7fcb23682ca945d8da6c6f809357",
       "license": "CC-BY-4.0"
     },
     {
       "path": "AI_README.md",
-      "sha256": "b48fd706849403feb81d397a903c67479ff421bf70f7a1dc57b221bb951f0178",
+      "sha256": "4510721d00bb9bab1ea6c9366d4e8b5d3f3a6a086578ca5284eae57296f1b7b4",
       "license": "CC-BY-4.0"
     },
     {
       "path": "AI_START.md",
-      "sha256": "a602f4d942fbf7c488ced56995f2e53384bbf840e2bd429744754ff8902a0906",
+      "sha256": "6393a71942aa966ed13d3b323726bc124e7b4415b4ca367320c7b63c73a4911e",
       "license": "CC-BY-4.0"
     },
     {
       "path": "catalog/check_catalog.csv",
-      "sha256": "834260a4b652c95711dbe04b26ced94882cf11a6cd5806aae15515ae417d61ca",
+      "sha256": "b58f366fe5599a3a5a3800a5d167f75c77b8b59b226a5d23fb3d4c6c47d8cfeb",
       "license": "CC-BY-4.0"
     },
     {
       "path": "catalog/opinions.md",
-      "sha256": "669ebc4fb5fc7809eaa522e3f375a74101a51836c2128c61e5797554e7a5fccc",
+      "sha256": "c918dba4c68e4def7a9888f3ab2d1d7261855f47616f5d6216abd3422e43709f",
       "license": "CC-BY-4.0"
     },
     {
       "path": "catalog/opinions_catalog.json",
-      "sha256": "981744b6b2eeb778bc9cc8481da7d6b14ee86e79e21db3aab631ed538ac5a65f",
+      "sha256": "065b9632c174c9c5664a729cfebad782cd548f56ff5a4020ddfb840279750d76",
       "license": "CC-BY-4.0"
     },
     {
       "path": "contracts/land_audit.schema.json",
       "sha256": "f79a4b50ff0a70810ea4de20fb150b37db646f111c17f08f0ab0a6bcee1faa01",
+      "license": "MIT"
+    },
+    {
+      "path": "contracts/project_profile.schema.json",
+      "sha256": "e3330688c04dcd9d67b20302a9ac24d6799d4cc4d619da65afceac15ebb090c8",
       "license": "MIT"
     },
     {
@@ -59,7 +64,7 @@
     },
     {
       "path": "docs/lessons.md",
-      "sha256": "818027c1178430d9ed35765aa7d539c19a3302fea3d16f6a219677359a515bec",
+      "sha256": "c9d96647c4633d6759c199f37c1e328144ff24cfb522f9ef0fa725aed1da6103",
       "license": "CC-BY-4.0"
     },
     {
@@ -69,17 +74,22 @@
     },
     {
       "path": "docs/tools.md",
-      "sha256": "f21a73f0640cadbf76642e0b361c26da1c996a2af8a415a4d58f2d651ca1b656",
+      "sha256": "a6b631424ee61eb90f06b4adcc16a3682caa520bf646f24dcea7ba508cd40111",
       "license": "CC-BY-4.0"
     },
     {
       "path": "docs/validation.md",
-      "sha256": "add8e0ccea81682697e292619f4e203ba97728d44e6ddd41fa7719ce7bcece72",
+      "sha256": "379b301a91d2b2d46a2b001963177f1303596d47bd30e0b9cb8409ecd35dc320",
       "license": "CC-BY-4.0"
     },
     {
       "path": "examples/objects.csv",
       "sha256": "a9005a6d15a5fb3e2c6f92e1a3f4e8cea33a36c81f937f30f32bc535975b759b",
+      "license": "CC-BY-4.0"
+    },
+    {
+      "path": "examples/project_profile.example.json",
+      "sha256": "6b3febd1f39438f1348e192545a11040d124dbd490f19554c5a3c89fef5e7166",
       "license": "CC-BY-4.0"
     },
     {
@@ -104,12 +114,12 @@
     },
     {
       "path": "README.md",
-      "sha256": "66f097bb4bbb625704adaca9e2dd0278677ab552fda80cd1fce42fa0774b0a97",
+      "sha256": "5c1582dcf3b01e86cc02528429cd7234e152ff4a438d9310fd62843c4d4c4254",
       "license": "CC-BY-4.0"
     },
     {
       "path": "requirements.txt",
-      "sha256": "642d950e7de93785829f4cec30260865fa7b65a9f72ca50e653426d1cd6c14f6",
+      "sha256": "7468f31a42e861a5a29a33285579cdf7312a547e83e59b45e3fd9c9ae5e6e028",
       "license": "MIT"
     },
     {
@@ -129,7 +139,7 @@
     },
     {
       "path": "roles/意见撰写员.md",
-      "sha256": "c09302ee5a4673f74c9ed3b54e74e572cdf85d7a70e40ad13cec38ecc08af0b7",
+      "sha256": "2a57c336e2240fcef76f965c4c1dd655ffe4223c89f20b9b7c38c161211e95e5",
       "license": "CC-BY-4.0"
     },
     {
@@ -139,17 +149,17 @@
     },
     {
       "path": "rules/audit.md",
-      "sha256": "d4536c948311a490267cd8d02f52679910d0c17ea8653cb3d0b45ae2ebacdb21",
+      "sha256": "c407625d35f96b18e9a98ba6192b38682ce6878dce96ee9022148cecfa1c3c00",
       "license": "CC-BY-4.0"
     },
     {
       "path": "rules/format.md",
-      "sha256": "290cb393fb38ae0563d441d5f647bfd02540cadfbe4eb2567cebce13be94635e",
+      "sha256": "813f1d6f79d4a6b0bd2e039e5c259d267b303d8b30f570a4d1544cd51c141f1a",
       "license": "CC-BY-4.0"
     },
     {
       "path": "templates/template_manifest.json",
-      "sha256": "ef2e5c657afcb94cab61598d83a1756e249a04f7e726d025137f673ad5ebb625",
+      "sha256": "31462ff204589929bc485e7102bdf0bb6cd187f852768235152ca414ecfe030f",
       "license": "CC-BY-4.0"
     },
     {
@@ -164,33 +174,48 @@
     },
     {
       "path": "templates/土地_青苗竹果木.xlsx",
-      "sha256": "41b0f70451abf6baac09ba86ea148f1c1d42bd616ae5f53f5a8d897786d029f7",
+      "sha256": "48b263ffce7e31592fa8c58137a168b7b2abe97b97f002b2d42187e51006ddb9",
       "license": "CC-BY-4.0"
     },
     {
       "path": "templates/土地_青苗鱼塘.xlsx",
-      "sha256": "8288bdd2d89f7fccc5b0749ee92ebc118d7b6d16c88512ef1fc98e4ae3dd6cc8",
+      "sha256": "bab8e9a0f0522a60d0391f65976d7c5d26d8efb58c0e210d87c6fa43c0904178",
       "license": "CC-BY-4.0"
     },
     {
       "path": "templates/坟墓迁移.xlsx",
-      "sha256": "e3622df841f408fb70c025311021d9c9da7d4833a14b3e02ba224534b15510ef",
+      "sha256": "884d99d8b85aaafbac2171b805b0a7a753785dd39d5f0d9f79f03c31e44df86a",
       "license": "CC-BY-4.0"
     },
     {
       "path": "templates/审核意见.docx",
-      "sha256": "ccd692e1f9eda1388e3e5ad046d28b6bc75e6400578b96d24cf949b46777d79e",
+      "sha256": "1585e579700e646eaf2c84c77a4087eed2facf2644e7f688b1c2226848c5e321",
       "license": "CC-BY-4.0"
     },
     {
       "path": "templates/房屋构建筑物.xlsx",
-      "sha256": "2bc43d862cc690b17fafb7e98acebd5caa3f1aa38e6c3a6535bb072ea6ce555a",
+      "sha256": "08d44b8cbbd90c47b2e4ad465080914df624a66e0a8c090db794ecd5c05b09cc",
       "license": "CC-BY-4.0"
     },
     {
       "path": "templates/资料符合性核查表.xlsx",
-      "sha256": "7deeb3714ffb5d3ea855e5fa3f4f8dc0245cf3e4093627c490e62f83892213d6",
+      "sha256": "fa2f6d1f9062702815b7bc9eef076272fbe76d555236d9fb33f428e794d26c14",
       "license": "CC-BY-4.0"
+    },
+    {
+      "path": "tools/audit_ref_repair.py",
+      "sha256": "215055f222e50a39691f8ec3ff82eb01ff5dc1d20fe50cbeb887c52b67a84be0",
+      "license": "MIT"
+    },
+    {
+      "path": "tools/batch_lint.py",
+      "sha256": "69121a4d2f4b809f4c8cd190ac04a7e4650ef766b1ae0c97a66b09755cdcb16b",
+      "license": "MIT"
+    },
+    {
+      "path": "tools/build_audit_table.py",
+      "sha256": "15b5c513cac4a34180c6a49a4db2bb742f3176bff581c7a62f76e32f2c3b7bfa",
+      "license": "MIT"
     },
     {
       "path": "tools/build_public.py",
@@ -218,8 +243,23 @@
       "license": "MIT"
     },
     {
+      "path": "tools/fact_audit.py",
+      "sha256": "661ec06ad95cbe7bfad3272f21096557af2effec91f6a4947549a6d04f4d8782",
+      "license": "MIT"
+    },
+    {
+      "path": "tools/fill_checklist.py",
+      "sha256": "2cbedf5f5febf86c8b441dd3df4282e7772845fc1f36306fb801bbc07861f7a4",
+      "license": "MIT"
+    },
+    {
+      "path": "tools/intake_preflight.py",
+      "sha256": "97a809f453fc1728f678e4409e95b76571425a4c7e5ee22f2ca2849334663ed3",
+      "license": "MIT"
+    },
+    {
       "path": "tools/land_summary.py",
-      "sha256": "b83daee4367bcbf72858adeb9e247e6260edc8b2f907426e0554ec42b1bdc6e4",
+      "sha256": "4fe267ab95e415e3379d0b03aedc8b0e25336ebd3aa48d3a0a98066178cad6cc",
       "license": "MIT"
     },
     {
@@ -254,17 +294,17 @@
     },
     {
       "path": "tools/print_check.py",
-      "sha256": "e105498a89a33c05978279cc4dded2e5e42f73f1ea3985fb2e64f8173973385b",
+      "sha256": "82841dd1079288ec0924c3fecb73ee967652c24e66df2857e8207b828bada53f",
       "license": "MIT"
     },
     {
       "path": "tools/print_layout.py",
-      "sha256": "2f2ec1e6f3e8318ce5d6aafe97e05535b2e6b17b647dc2898366dba6a0cb113c",
+      "sha256": "fad8c1ad9cb85461c40d7f5475482829cd9d011cbc844ac66b1674e20ba218c3",
       "license": "MIT"
     },
     {
       "path": "tools/public_check.py",
-      "sha256": "e183169dfd11b12870f09f52c19645297ac54f73b13ee106176bda2496c4f501",
+      "sha256": "4a3c59921bef4421010386acf77dc10e420941c1ea03e6a24d28b5bfae2cd81f",
       "license": "MIT"
     },
     {
@@ -273,13 +313,43 @@
       "license": "MIT"
     },
     {
+      "path": "tools/render_opinion.py",
+      "sha256": "3288a7a190a7de207daed31b015076aa07ad06cc12724c489643d09b92689757",
+      "license": "MIT"
+    },
+    {
+      "path": "tools/run_batch.py",
+      "sha256": "d165de3621460a733796b6e00b5dc0465e0c1d8843a80e766fa3dda11832456b",
+      "license": "MIT"
+    },
+    {
       "path": "tools/tests/test_automation.py",
-      "sha256": "e2fb79312d4b427bbeaf0b8f78b06c970c2f59c6ba62b6af027c0ccb5142404b",
+      "sha256": "e2e3243cc4d84e3bfbcee6f56b964f8e714321fdca5f06aa16cb33065f6d1421",
+      "license": "MIT"
+    },
+    {
+      "path": "tools/tests/test_intake_preflight.py",
+      "sha256": "314890285a219fe2f3c8d97fa3e0c8fb46e87d10cd142002470195aa415068e0",
+      "license": "MIT"
+    },
+    {
+      "path": "tools/tests/test_kit_v12.py",
+      "sha256": "1c631ff31f5cbac339e2e01df43256e3784c25aa82d1cb32ace88eaf7cf69c88",
       "license": "MIT"
     },
     {
       "path": "tools/tests/test_land_summary.py",
       "sha256": "936dc72bdce22137ea4c7e34329fa0a375ebfffad4bb4a0de5bf35ccb2820655",
+      "license": "MIT"
+    },
+    {
+      "path": "tools/tests/test_lint_layout_mapping.py",
+      "sha256": "3195f939606a30b22ef7adbdd3d200da8408da6ff0841cfdd21ae173e88525f9",
+      "license": "MIT"
+    },
+    {
+      "path": "tools/tests/test_pipeline_v2.py",
+      "sha256": "40fb46e299499a62d56af2aa97bd5e2462781a14307872108daf72eabdeedb3a",
       "license": "MIT"
     },
     {
@@ -290,6 +360,21 @@
     {
       "path": "tools/tests/test_public_gate.py",
       "sha256": "29393b1c6448c7d1a25d92cde6ba1b84a19f08b01ff9962f7a9c359801a661ed",
+      "license": "MIT"
+    },
+    {
+      "path": "tools/tests/test_repair_tools.py",
+      "sha256": "fdf02b4552b0abcbdfa64281dc1dd652784db4c27ca2d6f22876a153c3db547c",
+      "license": "MIT"
+    },
+    {
+      "path": "tools/tests/test_run_batch_guard.py",
+      "sha256": "c1e3dbdabf77b64b6ae76e38341c5bb553306b59dd560c72c4be4b8af3deb0bd",
+      "license": "MIT"
+    },
+    {
+      "path": "tools/tests/test_tree_standards.py",
+      "sha256": "6f301f9cf2a1c32738915a4a052c1c6d7ba63c9bba1f777208fee4810290100c",
       "license": "MIT"
     },
     {
@@ -304,7 +389,12 @@
     },
     {
       "path": "tools/workflow_state.py",
-      "sha256": "9f90b107a3f8d2e83a06f220499ba5c0b1f35448727f4d8ba9ea1ee2c47c0d74",
+      "sha256": "70b6e253eadfac8288e138a811c981f50ac29a481b0b8f459d43f81355fcf343",
+      "license": "MIT"
+    },
+    {
+      "path": "tools/wps_recalc.py",
+      "sha256": "50e4d6a3ebbd90c68acc0d5a400c13ab63c01278e59d07d2ba9969014f1c4cc0",
       "license": "MIT"
     },
     {
@@ -314,7 +404,7 @@
     },
     {
       "path": "workflow.md",
-      "sha256": "5437b740fc4af89b4621fd11aa5a87b08f5efcbe1a05c23c41e20663b7482d78",
+      "sha256": "5ca90770b2cd42130bb43b9e700c5893675820bb3173d3f725d3ee29e9f95845",
       "license": "CC-BY-4.0"
     }
   ]

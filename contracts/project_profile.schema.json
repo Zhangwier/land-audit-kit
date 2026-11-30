@@ -1,0 +1,273 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "project_profile.schema.json",
+  "title": "征拆审核项目口径配置文件结构（机读真源）",
+  "type": "object",
+  "required": ["schema_version", "project", "naming", "opinion", "checklist", "summary_table"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "project": {
+      "type": "object",
+      "required": ["full_name", "short_name", "client_name", "competent_authority", "segments"],
+      "additionalProperties": false,
+      "properties": {
+        "full_name": {"type": "string", "minLength": 1},
+        "short_name": {"type": "string", "minLength": 1},
+        "client_name": {"type": "string", "minLength": 1},
+        "competent_authority": {"type": "string", "minLength": 1},
+        "segments": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    "naming": {
+      "type": "object",
+      "required": ["conjunction_rule", "pond_counts_as_crop_in_title", "forbidden_name_terms", "category_rules"],
+      "additionalProperties": false,
+      "properties": {
+        "conjunction_rule": {
+          "enum": ["two_ji_three_dunhao"]
+        },
+        "pond_counts_as_crop_in_title": {"type": "boolean"},
+        "forbidden_name_terms": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1}
+        },
+        "category_rules": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "opinion_category",
+              "table_category",
+              "title_split_mode",
+              "title_line2_suffix",
+              "title_line3",
+              "cover_line2_suffix",
+              "cover_line3"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "opinion_category": {"type": "string", "minLength": 1},
+              "table_category": {"type": "string", "minLength": 1},
+              "title_split_mode": {"enum": ["two_item", "three_item", "single_line"]},
+              "title_line2_suffix": {"type": "string"},
+              "title_line3": {"type": "string", "minLength": 1},
+              "cover_line2_suffix": {"type": "string"},
+              "cover_line3": {"type": "string", "minLength": 1}
+            }
+          }
+        }
+      }
+    },
+    "opinion": {
+      "type": "object",
+      "required": [
+        "entrust_template",
+        "entrust_underline_template",
+        "payment_date_style",
+        "initial_date_style",
+        "amount_zero_conclusion",
+        "allowed_zero_conclusions",
+        "fixed_clauses",
+        "suppressed_findings",
+        "forbidden_text_patterns",
+        "crop_basis_keywords"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "entrust_template": {"type": "string", "minLength": 1},
+        "entrust_underline_template": {"type": "string", "minLength": 1},
+        "payment_date_style": {"enum": ["chinese", "arabic"]},
+        "initial_date_style": {"enum": ["arabic", "chinese"]},
+        "cover_date_style": {"enum": ["chinese_month", "arabic_month", "chinese", "arabic"]},
+        "amount_zero_conclusion": {"type": "string", "minLength": 1},
+        "allowed_zero_conclusions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"type": "string", "minLength": 1}
+        },
+        "fixed_clauses": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "when_categories", "text"],
+            "additionalProperties": false,
+            "properties": {
+              "id": {"type": "string", "minLength": 1},
+              "when_categories": {
+                "type": "array",
+                "minItems": 1,
+                "items": {"type": "string", "minLength": 1}
+              },
+              "text": {"type": "string", "minLength": 1}
+            }
+          }
+        },
+        "suppressed_findings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "label", "patterns", "note"],
+            "additionalProperties": false,
+            "properties": {
+              "id": {"type": "string", "minLength": 1},
+              "label": {"type": "string", "minLength": 1},
+              "patterns": {
+                "type": "array",
+                "minItems": 1,
+                "items": {"type": "string", "minLength": 1}
+              },
+              "note": {"type": "string", "minLength": 1}
+            }
+          }
+        },
+        "forbidden_text_patterns": {
+          "type": "object",
+          "additionalProperties": {"type": "string", "minLength": 1}
+        },
+        "crop_basis_keywords": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1}
+        },
+        "pond_basis_keywords": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1}
+        },
+        "style_checks": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "warn_digit_count_tag": {"type": "boolean"},
+            "warn_quoted_value": {"type": "boolean"}
+          }
+        }
+      }
+    },
+    "checklist": {
+      "type": "object",
+      "required": [
+        "competent_authority",
+        "hide_row39_when_no_land_crop",
+        "direct_print",
+        "scan_only_rows",
+        "summary_row_by_group"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "competent_authority": {"type": "string", "minLength": 1},
+        "hide_row39_when_no_land_crop": {"type": "boolean"},
+        "clear_template_notes": {"type": "boolean"},
+        "direct_print": {"type": "boolean"},
+        "scan_only_rows": {
+          "type": "array",
+          "items": {"type": "integer", "minimum": 7, "maximum": 74}
+        },
+        "summary_row_by_group": {
+          "type": "object",
+          "required": ["INITIAL", "PAYMENT", "SETTLEMENT"],
+          "additionalProperties": false,
+          "properties": {
+            "INITIAL": {"$ref": "#/$defs/groupRows"},
+            "PAYMENT": {"$ref": "#/$defs/groupRows"},
+            "SETTLEMENT": {"$ref": "#/$defs/groupRows"}
+          }
+        },
+        "cross_row_map": {
+          "type": "array",
+          "description": "核查表标 × 却未在说明列写条号时的内部映射：必须绑定本批（batch_any）并给出原文证据条件（anchor_all / anchor_patterns / anchor_any），说明该行由哪条意见覆盖及覆盖范围。只匹配一个泛泛词语不得放行。不写入正式意见正文。",
+          "items": {
+            "type": "object",
+            "required": ["scope"],
+            "additionalProperties": false,
+            "properties": {
+              "rows": {"type": "array", "items": {"type": "integer", "minimum": 7, "maximum": 74}},
+              "row_match": {"type": "array", "items": {"type": "string", "minLength": 1}},
+              "batch_any": {
+                "type": "array",
+                "description": "本批标识；批次目录名、载体文件名或意见正文需含其一，否则该映射不适用于本批。",
+                "items": {"type": "string", "minLength": 1}
+              },
+              "anchor_all": {
+                "type": "array",
+                "description": "同一条意见正文必须同时包含的证据词。",
+                "items": {"type": "string", "minLength": 1}
+              },
+              "anchor_patterns": {
+                "type": "array",
+                "description": "同一条意见正文必须全部匹配的正则（如明确写出整卷未报送/未提供）。",
+                "items": {"type": "string", "minLength": 1}
+              },
+              "anchor_any": {
+                "type": "array",
+                "description": "同一条意见正文需含其一（与 anchor_all 同时给出时两者都须满足）。",
+                "items": {"type": "string", "minLength": 1}
+              },
+              "parent_row": {"type": "integer", "minimum": 7, "maximum": 74},
+              "scope": {"type": "string", "minLength": 1},
+              "source": {"type": "string"}
+            }
+          }
+        },
+        "house_requirements": {
+          "type": "array",
+          "description": "主屋资格／安置人口材料的内部审核需求映射。仅在批次出现货币式安置或按人口、户数计价事项时，由 batch_lint 与 stage1 汇报逐项点名已核／待核，不向核查表插行。",
+          "items": {
+            "type": "object",
+            "required": ["id", "label"],
+            "additionalProperties": false,
+            "properties": {
+              "id": {"type": "string", "minLength": 1},
+              "label": {"type": "string", "minLength": 1},
+              "patterns": {"type": "array", "items": {"type": "string", "minLength": 1}},
+              "evidence": {"type": "string"},
+              "source": {"type": "string"}
+            }
+          }
+        }
+      }
+    },
+    "summary_table": {
+      "type": "object",
+      "required": [
+        "merge_same_village",
+        "uniform_row_height_pt",
+        "header_font_name",
+        "header_font_size_pt",
+        "body_font_size_pt",
+        "reserve_land_rounding"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "merge_same_village": {"type": "boolean"},
+        "uniform_row_height_pt": {"type": "number", "minimum": 10},
+        "header_font_name": {"type": "string", "minLength": 1},
+        "header_font_size_pt": {"type": "number", "minimum": 10},
+        "body_font_size_pt": {"type": "number", "minimum": 8},
+        "reserve_land_rounding": {"enum": ["follow_submission", "round4", "exact"]},
+        "allowed_money_decimals": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"type": "integer", "minimum": 0, "maximum": 4}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "groupRows": {
+      "type": "object",
+      "required": ["land", "building", "grave"],
+      "additionalProperties": false,
+      "properties": {
+        "land": {"type": "integer", "minimum": 7, "maximum": 74},
+        "building": {"type": "integer", "minimum": 7, "maximum": 74},
+        "grave": {"type": "integer", "minimum": 7, "maximum": 74}
+      }
+    }
+  }
+}

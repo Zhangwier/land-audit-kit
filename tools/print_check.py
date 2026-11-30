@@ -134,7 +134,11 @@ def analyze(entry):
 
 def inspect(export_path, output):
     data = load(export_path)
-    if data.get('schema_version') != 2 or data.get('recalculated') is not True:
+    if data.get('schema_version') != 2:
+        raise ValueError('A completed v2 Office export is required')
+    # 已重算，或“无公式、只读导出且导出前后源文件字节不变”的只读导出，都算完成。
+    if data.get('recalculated') is not True and not (
+            data.get('exported_only') is True and data.get('formula_cells_total') == 0):
         raise ValueError('A completed v2 Office export is required')
     output = Path(output).resolve()
     if output.exists():
@@ -174,7 +178,8 @@ def validate_report(report, check_visual=True):
             issue('unverified', 'Print source changed', path)
         else:
             hashes[str(Path(path).resolve())] = digest
-    if not report.get('tool') or report.get('recalculated') is not True:
+    if not report.get('tool') or (
+            report.get('recalculated') is not True and report.get('exported_only') is not True):
         issue('unverified', 'Office tool or recalculation evidence is missing')
     export_path = report.get('export_file')
     if not export_path or not Path(export_path).is_file() or sha(export_path) != report.get('export_sha256'):

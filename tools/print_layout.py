@@ -197,6 +197,8 @@ def paginate(sheet, first, last, total, header_end, landscape=True):
     used = headers
     breaks = []
     for r in range(first, last + 1):
+        if sheet.row_dimensions[r].hidden:
+            continue
         row_height = sheet.row_dimensions[r].height or 18
         # Keep the last data row together with its total.
         reserve = (sheet.row_dimensions[total].height or 18) if total and r == last else 0
@@ -275,6 +277,75 @@ def make_band(book, source, profile, band, end, title, config):
             'columns': columns, 'labels': labels, 'widths_mm': widths, 'mapping': mapping,
             'page_rows': pages, 'orientation': 'landscape', 'font_pt': 12,
             'title_pt': 22, 'margins_mm': {k: getattr(sheet.page_margins, k) * 25.4 for k in ('left', 'right', 'top', 'bottom')}}
+
+
+def materials_direct(source, profile, config):
+    stage = config['stage'].upper()
+    if stage not in {'INITIAL', 'PAYMENT', 'SETTLEMENT'}:
+        raise ValueError('Unknown stage')
+    categories = set(config['categories'])
+    visible = set()
+    for group in profile['row_groups']:
+        if stage in group['stages'] and categories.intersection(group['categories']):
+            visible.update(range(group['start'], group['end'] + 1))
+    if stage in {'PAYMENT', 'SETTLEMENT'} and config.get('hide_row39_when_no_land_crop') and 'crop' not in categories:
+        visible.discard(39)
+    if not visible:
+        raise ValueError('No matching checklist rows')
+    first_vis, last_vis = min(visible), max(visible)
+    for rng in list(source.merged_cells.ranges):
+        if rng.min_col == 1 and rng.max_col == 1 and rng.min_row >= 7:
+            source.unmerge_cells(str(rng))
+    proto_row = 7 if stage == 'INITIAL' else 36
+    proto_a = copy(source.cell(proto_row, 1)._style)
+    side = Side(style='thin', color='000000')
+    border = Border(left=side, right=side, top=side, bottom=side)
+    for r in range(7, 75):
+        source.cell(r, 1).value = None
+        source.row_dimensions[r].hidden = r not in visible
+    for r in range(first_vis, last_vis + 1):
+        source.cell(r, 1)._style = copy(proto_a)
+        source.cell(r, 1).border = border
+    source.cell(first_vis, 1).value = '征地拆迁初审\n资料' if stage == 'INITIAL' else '征地拆迁审核\n资料'
+    if last_vis > first_vis:
+        source.merge_cells(start_row=first_vis, start_column=1, end_row=last_vis, end_column=1)
+    source.cell(first_vis, 1).alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
+
+    page_setup(source, False)
+    source.page_margins.left = source.page_margins.right = round(5 / 25.4, 6)
+    margins = config.get('margins_mm', {})
+    for edge, value in margins.items():
+        if edge not in {'left', 'right', 'top', 'bottom'} or not 0 <= float(value) <= 50:
+            raise ValueError('Invalid margin override')
+        setattr(source.page_margins, edge, round(float(value) / 25.4, 6))
+    source.page_setup.scale = None
+    source.sheet_properties.pageSetUpPr.fitToPage = True
+    source.page_setup.fitToWidth = 1
+    source.page_setup.fitToHeight = 0
+    source.print_options.horizontalCentered = True
+    source.print_title_rows = '1:6'
+    source.print_area = f'A1:F{last_vis}'
+    for r in (4, 5, 6):
+        source.row_dimensions[r].height = max(source.row_dimensions[r].height or 0, 20)
+    selected = sorted(visible)
+    widths_mm = [19, 12, 100, 15, 15, 35]
+    for r in selected:
+        for c in (3, 6):
+            al = copy(source.cell(r, c).alignment)
+            al.wrap_text = True
+            al.vertical = 'center'
+            source.cell(r, c).alignment = al
+        lines = max(line_count(source.cell(r, 3).value, widths_mm[2]),
+                    line_count(source.cell(r, 6).value, widths_mm[5]))
+        source.row_dimensions[r].height = max(26, lines * 18 + 6)
+    ranges = paginate(source, first_vis, last_vis, None, 6, False)
+    return {'sheet': source.title, 'source_sheet': source.title, 'category': 'materials',
+            'title': source['A2'].value or '资料符合性核查表', 'header_row': 4, 'total_row': None,
+            'data_start': first_vis, 'data_end': last_vis, 'source_rows': selected,
+            'columns': list('ABCDEF'), 'labels': [source.cell(4, c).value or '' for c in range(1, 7)],
+            'widths_mm': widths_mm, 'mapping': [], 'page_rows': ranges,
+            'orientation': 'portrait', 'font_pt': 12, 'title_pt': 22, 'direct_print': True,
+            'margins_mm': {k: getattr(source.page_margins, k) * 25.4 for k in ('left', 'right', 'top', 'bottom')}}
 
 
 def materials_view(book, source, profile, config):
@@ -403,7 +474,10 @@ def build(source_path, output, config, layout_output=None):
             if not s['A2'].value:
                 s.row_dimensions[2].hidden = True
             s['A3'] = '补偿项目：' + config['compensation_name']
-            result['sheets'].append(materials_view(book, s, p, config))
+            if config.get('direct_print'):
+                result['sheets'].append(materials_direct(s, p, config))
+            else:
+                result['sheets'].append(materials_view(book, s, p, config))
             continue
         end = config.get('end_rows', {}).get(p['sheet'], p['default_end_row'])
         if isinstance(end, bool) or not isinstance(end, int) or end < p['start_row']:

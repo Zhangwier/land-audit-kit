@@ -617,6 +617,31 @@ finally:g.release_lock()
             self.assertEqual(gemini.main(),2)
             launch.assert_not_called()
 
+    def test_norm_prompt_strips_quill_list_markers_and_whitespace(self):
+        raw = "1. 请核对协议：\n  - 第一项  金额\n2) 第二项\n*   第三项\n"
+        self.assertEqual(gemini._norm_prompt(raw), "请核对协议：\n第一项 金额\n第二项\n第三项")
+        self.assertNotEqual(gemini._norm_prompt("核实 A B 两宗"), gemini._norm_prompt("核实 AB 两宗"))
+        self.assertNotEqual(gemini._norm_prompt("第一条\n第二条"), gemini._norm_prompt("第一条第二条"))
+        self.assertEqual(gemini._norm_prompt(""), "")
+
+    def test_wait_done_enforces_deadline_when_cdp_hangs(self):
+        import time as _time
+
+        gw = gemini.GeminiWeb()
+        gw._answer_sig = AsyncMock(return_value=0)
+        gw._read_answer = AsyncMock(return_value="")
+        page = AsyncMock()
+        page.wait_for_timeout = AsyncMock()
+
+        async def _hang(*args, **kwargs):
+            await asyncio.sleep(5)
+
+        page.evaluate = _hang
+        t0 = _time.monotonic()
+        with self.assertRaises(TimeoutError):
+            asyncio.run(gemini.wait_done(gw, page, before=0, timeout=1.0, args=None))
+        self.assertLess(_time.monotonic() - t0, 3.5)
+
 
 if __name__ == '__main__':
     unittest.main()

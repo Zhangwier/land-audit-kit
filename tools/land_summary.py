@@ -5,6 +5,7 @@ import argparse
 import json
 from openpyxl import load_workbook
 from openpyxl.formula.translate import Translator
+from openpyxl.styles import Alignment
 
 DETAIL = '补偿审核明细表'
 SUMMARY = '补偿审核汇总表'
@@ -105,7 +106,7 @@ def _detail_guards(detail, last):
             cell.value = desired
 
 
-def install(workbook, detail_end_row, fill=False):
+def install(workbook, detail_end_row, fill=False, merge_village=False, row_height=None):
     """Install summaries for rows 6..detail_end_row, excluding the next total."""
     if isinstance(detail_end_row, bool) or not isinstance(detail_end_row, int) or not START <= detail_end_row < 1048576:
         raise ValueError('detail_end_row must be an integer from 6 to 1048575')
@@ -139,8 +140,15 @@ def install(workbook, detail_end_row, fill=False):
     _detail_guards(detail, last)
     count = max(3, len(groups))
     total, old_total = START + count, totals[0]
+    for rng in list(summary.merged_cells.ranges):
+        if rng.min_col <= 2 <= rng.max_col and rng.max_row >= START and rng.min_row <= old_total - 1:
+            anchor_val = summary.cell(rng.min_row, 2).value
+            summary.unmerge_cells(str(rng))
+            if not fill and anchor_val not in (None, ''):
+                for rr in range(rng.min_row, rng.max_row + 1):
+                    summary.cell(rr, 2).value = anchor_val
     styles = [copy(c._style) for c in summary[START]]
-    height = summary.row_dimensions[START].height
+    height = float(row_height) if row_height is not None else summary.row_dimensions[START].height
     if total > old_total:
         summary.insert_rows(old_total, total - old_total)
     elif total < old_total:
@@ -170,13 +178,42 @@ def install(workbook, detail_end_row, fill=False):
             missing = ','.join(term + '=""' for term in terms)
             summary[f'{col}{r}'] = f'=IF(OR({missing}),"",SUM({",".join(terms)}))'
         summary[f'AF{r}'] = f'=IF(AE{r}="","",ROUND(AE{r}-AD{r},2))'
+    if merge_village:
+        r = START
+        while r < total:
+            v = str(summary[f'B{r}'].value or '').strip()
+            if not v:
+                r += 1
+                continue
+            r2 = r
+            while r2 + 1 < total and str(summary[f'B{r2 + 1}'].value or '').strip() == v:
+                r2 += 1
+            if r2 > r:
+                for rr in range(r + 1, r2 + 1):
+                    summary[f'B{rr}'].value = None
+                summary.merge_cells(start_row=r, start_column=2, end_row=r2, end_column=2)
+                al = copy(summary[f'B{r}'].alignment) if summary[f'B{r}'].alignment else Alignment()
+                al.horizontal = 'center'
+                al.vertical = 'center'
+                al.wrap_text = True
+                summary[f'B{r}'].alignment = al
+                for rr in range(r, r2 + 1):
+                    summary[f'A{rr}'] = f'=IF(C{rr}="","",ROW()-5)'
+                    old_ref, new_ref = f'$B{rr}', f'$B${r}'
+                    for c in range(4, 33):
+                        val = summary.cell(rr, c).value
+                        if isinstance(val, str) and val.startswith('='):
+                            summary.cell(rr, c).value = val.replace(old_ref, new_ref)
+            r = r2 + 1
+    guard_col = 'C' if merge_village else 'B'
     summary[f'A{total}'] = '合计'
     for col in SOURCES.keys() | COMBINED.keys() | {'AF'}:
-        guards = [f'COUNTA(B{START}:B{total-1})=0']
+        guards = [f'COUNTA({guard_col}{START}:{guard_col}{total-1})=0']
         if col in AUDITED_SUMMARY:
-            guards.append(f'COUNTIFS(B{START}:B{total-1},"<>",{col}{START}:{col}{total-1},"")>0')
+            guards.append(f'COUNTIFS({guard_col}{START}:{guard_col}{total-1},"<>",{col}{START}:{col}{total-1},"")>0')
         summary[f'{col}{total}'] = f'=IF(OR({",".join(guards)}),"",SUM({col}{START}:{col}{total-1}))'
-    summary.print_area = f'A1:AF{total}'
+    start_print_row = 2 if (summary.oddHeader.center.text or '').strip() else 1
+    summary.print_area = f'A{start_print_row}:AF{total}'
     summary.sheet_view.view = 'pageBreakPreview'
     return {'groups': groups, 'last_detail_row': last, 'summary_total_row': total}
 
@@ -187,13 +224,16 @@ def main(argv=None):
     parser.add_argument('--output', required=True)
     parser.add_argument('--fill-summary', action='store_true')
     parser.add_argument('--detail-end-row', required=True, type=int)
+    parser.add_argument('--merge-village', action='store_true')
+    parser.add_argument('--row-height', type=float)
     args = parser.parse_args(argv)
     source, output = Path(args.input).resolve(), Path(args.output).resolve()
     if source == output or output.exists():
         raise ValueError('Output must be a new file distinct from the input')
     workbook = load_workbook(source)
     try:
-        result = install(workbook, args.detail_end_row, args.fill_summary)
+        result = install(workbook, args.detail_end_row, args.fill_summary,
+                         merge_village=args.merge_village, row_height=args.row_height)
         workbook.save(output)
     finally:
         workbook.close()
