@@ -21,6 +21,7 @@ if str(TOOLS_DIR) not in sys.path:
 
 from check_outputs import opinion_groups, upper_money  # noqa: E402
 from render_opinion import load_profile  # noqa: E402
+import stage_timings  # noqa: E402
 
 
 def _is_col_hidden(ws, col_letter: str) -> bool:
@@ -61,6 +62,47 @@ def _split_print_areas(raw: str) -> list[str]:
     if token:
         parts.append(token)
     return parts
+
+
+PARCEL_TAG_RE = re.compile(r"测量地号[A-Za-z0-9_-]+(?:、[A-Za-z0-9_-]+)*（([^）\n]{1,40})）")
+_PARCEL_TAG_NON_CONTENT_RE = re.compile(r"[0-9.\s、]|亩|平方米|㎡|棵|株|座|穴")
+_PARCEL_TAG_HAN_RUN_RE = re.compile(r"[\u4e00-\u9fa5]{2,}")
+
+
+def _parcel_tag_has_person_or_amount(text: str) -> bool:
+    """测量地号后的中文括注是否夹带人名或金额；纯面积/数量括注放行。"""
+    for match in PARCEL_TAG_RE.finditer(text):
+        inner = match.group(1)
+        if "元" in inner:
+            return True
+        if _PARCEL_TAG_HAN_RUN_RE.search(_PARCEL_TAG_NON_CONTENT_RE.sub("", inner)):
+            return True
+    return False
+
+
+def _visible_col_letters(ws, first: str = "A", last: str = "BK") -> list[str]:
+    """[first..last] 区间内未被隐藏的列字母（按列序）。"""
+    lo, hi = column_index_from_string(first), column_index_from_string(last)
+    return [get_column_letter(i) for i in range(lo, hi + 1) if not _is_col_hidden(ws, get_column_letter(i))]
+
+
+def _expected_detail_print_runs(ws) -> int:
+    """按生成器同一套分区规则，算出这张明细表应当有几段打印区域。
+
+    与 build_audit_table 共用 `LAND_DET_PRINT_SECTIONS` / `LAND_DET_TAIL` / `_section_print_runs`，
+    不另立一套坐标；无法导入生成器时返回 0（视为无法判定，不误报）。
+    """
+    if not LAND_DET_PRINT_SECTIONS or _section_print_runs is None:
+        return 0
+    try:
+        runs = _section_print_runs(
+            _visible_col_letters(ws, "A", "BK"),
+            LAND_DET_PRINT_SECTIONS,
+            tail_section=LAND_DET_TAIL,
+        )
+    except Exception:  # pragma: no cover - 结构异常时宁可放过也不误判
+        return 0
+    return len(runs)
 
 
 def _print_title_rows_includes_row1(ws) -> bool:
@@ -179,6 +221,18 @@ AUX_MIN_COLUMN = 27  # AA 之后的栏目才可能是辅助区，避免把正文
 # 货币式安置或按人口/户数计价的批次才触发主屋资格材料核对（不含普通附着物批次）
 HOUSE_TRIGGER_RE = re.compile(r"货币式?安置|安置面积|临时安置|搬迁费|搬迁补助|安置人口")
 W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+# 明细表按大分区切打印段：与 build_audit_table 共用同一套分区与合并规则，
+# 门禁判定的“预期段数”必须和生成器实际写出的段数一致，不能另立一套坐标。
+try:  # 允许单独运行本文件（脚本目录未必在 sys.path 首位）
+    from build_audit_table import (
+        LAND_DET_PRINT_SECTIONS,
+        LAND_DET_TAIL,
+        _section_print_runs,
+    )
+except ImportError:  # pragma: no cover - 只在 import 路径异常时兜底
+    LAND_DET_PRINT_SECTIONS = ()
+    LAND_DET_TAIL = None
+    _section_print_runs = None
 
 
 class LintCollector:
@@ -630,6 +684,27 @@ def _inspect_audit_workbook(lc: LintCollector, audit_path: Path, profile: dict) 
                 except Exception:
                     pass
 
+            # 打印缩放口径：百分比 scale 与 fitToPage 互斥，只能留一种；
+            # fitToPage=True 时必须有 fitToWidth(=1)，否则是「按页数收缩但没给宽度」的未定态。
+            if ws_f.sheet_state == "visible":
+                fit_to_page = bool(getattr(ws_f.sheet_properties.pageSetUpPr, "fitToPage", False))
+                if fit_to_page and ws_f.page_setup.scale is not None:
+                    lc.error(
+                        "audit_table",
+                        "CONFLICTING_PAGE_SETUP",
+                        f"{name} 同时设置 fitToPage=True 与百分比缩放 {ws_f.page_setup.scale}%；"
+                        "打印时按页数收缩优先，百分比被忽略，会把明细表挤成碎页",
+                        audit_path.name,
+                    )
+                if fit_to_page and not (ws_f.page_setup.fitToWidth or 0) > 0:
+                    lc.error(
+                        "audit_table",
+                        "MISSING_FIT_TO_WIDTH",
+                        f"{name} fitToPage=True 但 fitToWidth={ws_f.page_setup.fitToWidth}，"
+                        "单页宽未确定，打印结果不可预期",
+                        audit_path.name,
+                    )
+
             a1 = str(ws_f["A1"].value or "").strip()
             if a1:
                 info["sheet_headers"].add(a1)
@@ -726,6 +801,30 @@ def _inspect_audit_workbook(lc: LintCollector, audit_path: Path, profile: dict) 
                             "audit_table",
                             "MONEY_NUMBER_FORMAT",
                             f"{name} 有 {len(bad_fmt)} 个金额单元格未设为规范小数位({sorted(allowed_money_decimals)}): {sample}",
+                            audit_path.name,
+                        )
+
+                # 土地多分区明细表：预期每段各起一页时，不允许残留手工分列符，
+                # 也不允许把多段并成一段整表（Excel 会按窗口自动横切，出现半列宽碎页）。
+                expected_runs = 0
+                if info["kind"] == "land" and det_name and name == det_name and cmap.get("layout_known"):
+                    expected_runs = _expected_detail_print_runs(ws_f)
+                if expected_runs > 1:
+                    breaks = list(getattr(ws_f.col_breaks, "brk", []) or [])
+                    if breaks:
+                        lc.error(
+                            "audit_table",
+                            "UNEXPECTED_COL_BREAKS",
+                            f"{name} 按可见分区应分 {expected_runs} 段打印，仍残留 {len(breaks)} 个手动分列符"
+                            f"（列 {', '.join(str(getattr(b, 'id', b)) for b in breaks[:5])}），会造成额外碎页",
+                            audit_path.name,
+                        )
+                    if areas and len(areas) < expected_runs:
+                        lc.error(
+                            "audit_table",
+                            "DETAIL_SINGLE_PRINT_RUN",
+                            f"{name} 按可见分区应分 {expected_runs} 段打印区域，实际只有 {len(areas)} 段"
+                            f"（{areas[:3]}）；退化成整表单段会让 Excel 自动横切大分区，出现半列宽碎页",
                             audit_path.name,
                         )
 
@@ -920,6 +1019,37 @@ def _inspect_checklist(
         ws = wb["资料符合性核查表"]
         a1 = str(ws["A1"].value or "").strip()
         a3 = str(ws["A3"].value or "").strip()
+        # 顶标题轻量补检：主工作表首行应有“资料符合性核查表”字样且可见。
+        # 核查表顶标题可在打印页眉（母版默认 oddHeader.center）或首行单元格出现；
+        # 两者均缺失时仅报 WARN，不破坏既有 0 ERROR 门槛。
+        hdr_parts = [
+            str(getattr(getattr(ws.oddHeader, side, None), "text", "") or "").strip()
+            for side in ("left", "center", "right")
+        ]
+        header_title_hit = next((t for t in hdr_parts if "资料符合性核查表" in t), "")
+        row1_title_hit = next(
+            (
+                str(ws.cell(1, c).value or "").strip()
+                for c in range(1, min(ws.max_column, 8) + 1)
+                if "资料符合性核查表" in str(ws.cell(1, c).value or "")
+            ),
+            "",
+        )
+        if not header_title_hit and not row1_title_hit:
+            lc.warn(
+                "checklist",
+                "CHECKLIST_TITLE_MISSING",
+                f"资料符合性核查表页眉及首行均未见“资料符合性核查表”标题（A1 现为 {a1 or '（空）'}），"
+                "请在页眉或顶部补齐表名，便于打印与归档检索",
+                comp_path.name,
+            )
+        elif ws.sheet_state != "visible" or (not header_title_hit and ws.row_dimensions[1].hidden):
+            lc.warn(
+                "checklist",
+                "CHECKLIST_TITLE_HIDDEN",
+                "资料符合性核查表标题所在首行或工作表被隐藏，打印/归档时看不到表名",
+                comp_path.name,
+            )
         res["surfaces"].extend([("核查表 A1", a1), ("核查表 A3", a3)])
         for r in range(1, ws.max_row + 1):
             for c in range(1, 7):
@@ -1031,6 +1161,51 @@ def _extract_compliance_paras(paras: list[str], stage: str) -> tuple[bool, list[
     return False, []
 
 
+def _check_duplicate_project_short(
+    lc: LintCollector,
+    paras: list[str],
+    profile: dict,
+) -> None:
+    """拦截“项目全称 + 项目简称”在意见里重复。
+
+    batch 若带项目简称（或全称）前缀，封面/金额页标题/正文标题/委托句/费用句会写成
+    “项目全称”后紧跟“项目简称…”，读起来即全称、简称各出现一次。两种形态分别拦：
+    1) 标题区（前 50 段）相邻两个非空段：前段恰为全称、后段以简称开头；
+    2) 任意段落内全称后紧跟（允许可选空白）简称。
+    """
+    proj = profile.get("project") or {}
+    full_name = str(proj.get("full_name") or "").strip()
+    short_name = str(proj.get("short_name") or "").strip()
+    if not full_name or not short_name or full_name == short_name:
+        return
+    if any(ch in full_name + short_name for ch in "【】"):
+        return
+
+    prev: tuple[int, str] | None = None
+    for i, p in enumerate(paras[:50]):
+        text = p.strip()
+        if not text:
+            continue
+        if prev is not None and prev[1] == full_name and text.startswith(short_name):
+            lc.error(
+                "names",
+                "DUPLICATE_PROJECT_SHORT_IN_OPINION",
+                f"标题区相邻段落重复项目名称：第{prev[0]}段 '{prev[1]}' 后紧跟 '{text[:40]}'",
+                f"Word!P{i}",
+            )
+        prev = (i, text)
+
+    inline = re.compile(re.escape(full_name) + r"\s*" + re.escape(short_name))
+    for i, p in enumerate(paras):
+        if inline.search(p):
+            lc.error(
+                "names",
+                "DUPLICATE_PROJECT_SHORT_IN_OPINION",
+                f"同一段落内重复项目名称（全称+简称）：{p.strip()[:60]}",
+                f"Word!P{i}",
+            )
+
+
 def _check_opinion(
     lc: LintCollector,
     doc_path: Path,
@@ -1057,6 +1232,9 @@ def _check_opinion(
             surfaces.append((f"Word!P{i}", t))
 
     if stage == "PAYMENT":
+        # 项目全称后面又跟一次项目简称（batch 带前缀渲染）→ 封面/标题/费用句重复
+        _check_duplicate_project_short(lc, paras, profile)
+
         # Title line splitting around "的审核意见"
         header_blob = doc_path.name + "\n" + "\n".join(paras[:47])
         is_three_item = ("青苗" in header_blob and "竹果木" in header_blob)
@@ -1368,6 +1546,8 @@ def _check_opinion(
         "内部用语": r"Gemini|核实员|底稿|(?:\bAI\b)",
         "表格坐标": r"Sheet\s|第\d+行|[A-Z]{1,3}列|[A-Z]{1,3}\d+单元格",
         "错名或重复字": r"征收征地",
+        "禁用公文腔词": r"卷内|载明|所载",
+        "照抄原件扫描文件名": r"按顺序扫描|扫描合卷|整理版|修改版|最终版",
     }
     forbidden_patterns = {**builtin_forbidden, **profile.get("opinion", {}).get("forbidden_text_patterns", {})}
     suppressed_rules = profile.get("opinion", {}).get("suppressed_findings", [])
@@ -1394,6 +1574,13 @@ def _check_opinion(
             lc.warn("opinion_text", "OPINION_STYLE_DIGIT_COUNT_TAG", f"建议删去位数括注（如（18位）/（20位））: {text[:60]}", f"Word!P{p_idx}")
         if style_cfg.get("warn_quoted_value", True) and re.search(r'[“"][A-Za-z0-9][A-Za-z0-9.,-]{3,}[”"]', text):
             lc.warn("opinion_text", "OPINION_STYLE_QUOTED_VALUE", f"建议去掉数字/编号的双引号: {text[:60]}", f"Word!P{p_idx}")
+        if style_cfg.get("warn_parcel_person_amount_tag", True) and _parcel_tag_has_person_or_amount(text):
+            lc.warn(
+                "opinion_text",
+                "OPINION_STYLE_PARCEL_PERSON_AMOUNT_TAG",
+                f"测量地号后的括注夹带人名或金额，仅必要时括注面积（如测量地号XX（0.0458亩））: {text[:60]}",
+                f"Word!P{p_idx}",
+            )
 
         for label, pat in forbidden_patterns.items():
             if re.search(pat, text):
@@ -1680,13 +1867,17 @@ def lint_target(target_dir: str | Path, profile_path: str | Path | None = None,
                 stage: str = "auto", scope: str = "batch") -> dict:
     target = Path(target_dir).resolve()
     profile = load_profile(profile_path)
+    discover_started = stage_timings.begin()
     batches = discover_batches(target, scope=scope)
+    stage_timings.end("lint_discover", discover_started)
     if not batches:
         raise ValueError(f"No deliverable batches found under: {target}")
     findings = []
+    check_started = stage_timings.begin()
     for batch_dir in batches:
         findings.extend(lint_review(batch_dir, profile) if scope == "review"
                         else lint_batch(batch_dir, profile, forced_stage=stage))
+    stage_timings.end("lint_check", check_started)
     errors = sum(1 for x in findings if x["severity"] == "ERROR")
     warns = sum(1 for x in findings if x["severity"] == "WARN")
     return {
@@ -1714,6 +1905,8 @@ def main(argv=None):
     except Exception as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False))
         return 1
+    finally:
+        stage_timings.flush()
     if args.json_out:
         out_p = Path(args.json_out).resolve()
         out_p.parent.mkdir(parents=True, exist_ok=True)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 from pathlib import Path
 import shutil
@@ -16,46 +17,261 @@ def candidate_name(kind, suffix):
     return MATERIALS_FILENAME if kind == 'materials' and suffix == '.xlsx' else kind + suffix
 
 
-def private_instance(progid):
-    import os
-    import win32api
-    import win32com.client
-    import win32process
-    import pywintypes
-    before = set(win32process.EnumProcesses())
-    app = win32com.client.DispatchEx(progid)
+class OfficeOwnershipError(RuntimeError):
+    """A dispatched Office object's process ownership could not be proven."""
+
+
+def _declares_count(collection):
+    """True when ``Count`` is a statically declared member or a real COM object.
+
+    A COM collection exposes members dynamically, so ``getattr_static`` cannot see
+    ``Count``; the ``_oleobj_`` handle identifies it instead.  Only a plain test
+    double that genuinely never defines ``Count`` may be treated as "no count":
+    an AttributeError raised *by a Count getter* must stay a real failure.
+    """
     try:
-        _, pid = win32process.GetWindowThreadProcessId(app.Hwnd)
-    except AttributeError:
-        # Word does not expose Application.Hwnd on every installed version.
-        # Identify the newly created executable without opening a document in
-        # a potentially shared instance.
-        expected = 'WINWORD.EXE' if progid == 'Word.Application' else 'WPS.EXE'
-        matches = []
-        for new_pid in set(win32process.EnumProcesses()) - before:
-            try:
-                handle = win32api.OpenProcess(0x410, False, new_pid)
-                try:
-                    name = win32process.GetModuleFileNameEx(handle, 0)
-                    if os.path.basename(name).upper() == expected:
-                        matches.append(new_pid)
-                finally:
-                    handle.Close()
-            except (OSError, pywintypes.error):
-                continue
-        if len(matches) > 1 and progid == 'KWPS.Application':
-            # WPS starts a new host plus a new child renderer. The root must
-            # also be new; an existing user host is never accepted.
-            wmi = win32com.client.GetObject('winmgmts:')
-            parents = {int(p.ProcessId): int(p.ParentProcessId) for p in wmi.ExecQuery('SELECT ProcessId, ParentProcessId FROM Win32_Process')}
-            roots = [p for p in matches if parents.get(p) not in matches]
-            if len(roots) == 1:
-                matches = roots
-        if len(matches) != 1:
-            raise RuntimeError('Cannot identify a unique new Office process; existing sessions left untouched')
-        pid = matches[0]
+        if inspect.getattr_static(collection, 'Count', None) is not None:
+            return True
+    except (AttributeError, TypeError):
+        pass
+    return hasattr(collection, '_oleobj_')
+
+
+# pywin32 把 COM 类型库编译成 gen_py 缓存放在临时目录；缓存损坏时典型报错是
+# ``module 'win32com.gen_py.xxxx' has no attribute 'CLSIDToClassMap'``。
+_GEN_PY_ERROR_HINTS = ('CLSIDToClassMap', 'gen_py', "win32com.gen_py")
+
+
+def is_gen_py_cache_error(exc):
+    """pywin32 生成的 COM 绑定缓存损坏（可清理后重建）判据。"""
+    text = f'{type(exc).__name__}: {exc}'
+    return any(hint in text for hint in _GEN_PY_ERROR_HINTS)
+
+
+def gen_py_cache_dir():
+    """win32com 的 gen_py 缓存目录；定位不到时返回 None。"""
+    try:
+        import win32com
+        return Path(str(win32com.__gen_path__))
+    except Exception:
+        return None
+
+
+def clear_gen_py_cache():
+    """清理可再生的 gen_py 缓存，返回处理结果说明（不抛异常）。"""
+    path = gen_py_cache_dir()
+    if path is None:
+        return '（无法定位 gen_py 缓存目录）'
+    if path.name != 'gen_py':
+        return f'{path}（不是 gen_py 缓存目录，未清理）'
+    try:
+        shutil.rmtree(path, ignore_errors=True)
+        return str(path)
+    except OSError as exc:  # pragma: no cover - 权限/占用时仍给出路径
+        return f'{path}（清理失败：{exc}）'
+
+
+def _dispatch_ex(progid):
+    """Create a fresh COM instance; a corrupt gen_py cache is cleared and retried once."""
+    import win32com.client
+    try:
+        return win32com.client.DispatchEx(progid)
+    except Exception as exc:
+        if not is_gen_py_cache_error(exc):
+            raise
+        cache = clear_gen_py_cache()
+        try:
+            return win32com.client.DispatchEx(progid)
+        except Exception as retry_exc:
+            raise RuntimeError(
+                f'COM 绑定缓存（gen_py）疑似损坏：{cache}；清理后仍无法创建 {progid} 实例：'
+                f'{type(retry_exc).__name__}: {retry_exc}'
+            ) from retry_exc
+
+
+def _enum_processes():
+    import win32process
+    return set(win32process.EnumProcesses())
+
+
+def _window_pid(hwnd):
+    """Process id behind a window handle (0 when the handle is already gone)."""
+    import win32process
+    _thread, pid = win32process.GetWindowThreadProcessId(hwnd)
+    return pid
+
+
+def _checked_pid(pid, before):
+    """Accept a window's process only when it is real and was not there before."""
+    if not pid:
+        raise OfficeOwnershipError('无法从窗口句柄取得进程号；未关闭也未操作任何实例')
     if pid in before:
-        raise RuntimeError('Office returned an existing user process; left untouched')
+        raise OfficeOwnershipError('Office returned an existing user process; left untouched')
+    return pid
+
+
+def _existing_window_hwnd(application):
+    """A document window handle already owned by this COM object, if any.
+
+    Word/WPS Writer have no ``Application.Hwnd``; when the object nevertheless
+    already carries a document window it belongs to a pre-existing user session,
+    so its PID is checked **before** any sentinel document is opened.  A visible
+    window/document count without a usable handle is itself an ownership failure:
+    silently falling through would open a sentinel document in somebody else's
+    session.
+    """
+    windows = None
+    try:
+        windows = application.Windows
+    except AttributeError:
+        # The property does not exist on this application object: no window info.
+        windows = None
+    except Exception as exc:
+        raise OfficeOwnershipError('无法读取 Office 窗口集合；未关闭也未操作任何实例') from exc
+    count = 0
+    if windows is not None:
+        try:
+            count = int(windows.Count)
+        except Exception as exc:
+            # The Windows collection is present but its count is unreadable:
+            # falling through would open a sentinel document in an unknown
+            # session, so this is an ownership failure, never a silent zero.
+            raise OfficeOwnershipError('无法读取 Office 窗口数量；未关闭也未操作任何实例') from exc
+    if count > 0:
+        try:
+            hwnd = windows(1).Hwnd
+        except Exception as exc:
+            raise OfficeOwnershipError('已有文档窗口但取不到窗口句柄；'
+                                       '未关闭也未操作任何实例') from exc
+        if not hwnd:
+            raise OfficeOwnershipError('已有文档窗口但窗口句柄为空；未关闭也未操作任何实例')
+        return hwnd
+    documents = None
+    try:
+        documents = application.Documents
+    except AttributeError:
+        documents = None
+    except Exception as exc:
+        raise OfficeOwnershipError('无法读取 Office 文档集合；未关闭也未操作任何实例') from exc
+    document_count = 0
+    if documents is not None:
+        if _declares_count(documents):
+            try:
+                document_count = int(documents.Count)
+            except Exception as exc:
+                # The Count member exists (statically or via COM) but cannot be
+                # read.  An AttributeError from its getter is *not* "no Count".
+                raise OfficeOwnershipError('无法读取 Office 文档数量；'
+                                           '未关闭也未操作任何实例') from exc
+    if document_count > 0:
+        raise OfficeOwnershipError('已有文档但取不到文档窗口句柄；未关闭也未操作任何实例')
+    try:
+        hwnd = application.ActiveWindow.Hwnd
+        return hwnd or None
+    except Exception:
+        return None
+
+
+def _application_pid(application, progid, before):
+    """The PID that provably owns ``application``; never inferred from process names.
+
+    Excel/WPS Spreadsheet expose ``Application.Hwnd`` directly.  Word/WPS Writer do
+    not, so an already-open document window is checked first (it would belong to a
+    user session and is rejected without touching ``Documents.Add()``); only when
+    there is genuinely no window is a sentinel document opened inside this COM
+    object.  Its window PID is taken **before** the document is closed, because a
+    closed document's handle no longer resolves to a process.
+    """
+    hwnd = None
+    try:
+        hwnd = application.Hwnd
+    except AttributeError:
+        hwnd = None
+    if hwnd:
+        return _checked_pid(_window_pid(hwnd), before)
+    if progid not in ('Word.Application', 'KWPS.Application'):
+        raise OfficeOwnershipError('无法证明 Office 进程归属（既无 Application.Hwnd 也无文档窗口）；'
+                                   '未关闭也未操作任何实例')
+    existing = _existing_window_hwnd(application)
+    if existing:
+        return _checked_pid(_window_pid(existing), before)
+    document = None
+    window = None
+    reference = None
+    existing = None
+    ownership_proven = False
+    close_error = None
+    try:
+        document = application.Documents.Add()
+        window = document.ActiveWindow
+        hwnd = window.Hwnd if window is not None else None
+        # A Word Window keeps its Document: drop the local window before anything
+        # can raise, or the traceback frame would keep the sentinel alive.
+        window = None
+        if not hwnd:
+            raise OfficeOwnershipError('哨兵文档没有窗口句柄；未关闭也未操作任何实例')
+        pid = _checked_pid(_window_pid(hwnd), before)
+        ownership_proven = True
+    finally:
+        window = None
+        existing = None
+        if document is not None:
+            reference, document = document, None
+            try:
+                reference.Close(False)
+            except Exception as exc:
+                # A proven private instance must not hide a failed close; an
+                # unproven one must not let Close mask the ownership failure.
+                if ownership_proven:
+                    # Format to a plain string only: keeping the exception (or its
+                    # traceback) alive would keep the Close frame's ``self`` — the
+                    # sentinel document — reachable.
+                    close_error = f'哨兵文档关闭失败：{type(exc).__name__}: {exc}'
+            finally:
+                reference = None
+        document = None
+        # The application holds Application.Documents, which may still retain the
+        # unclosed sentinel.  Drop it as well before any close_error is raised, so
+        # this frame cannot keep the document alive through ``application``.
+        application = None
+    if close_error is not None:
+        raise OfficeOwnershipError(close_error) from None
+    return pid
+
+
+def private_instance(progid):
+    """Start a *new* Office process and prove the returned object owns it.
+
+    ``DispatchEx`` creates a fresh process, but identification can still fail.
+    Ownership is only accepted through the application's own ``Hwnd`` (directly,
+    or via a sentinel document window opened *inside this COM object*); a merely
+    new same-named process is never accepted, because quitting it could close a
+    user's own session.  Once ``DispatchEx`` has returned an object, *any* failure
+    while proving ownership releases the reference **without** ``Quit()`` and is
+    raised as ``OfficeOwnershipError`` (chained to the original cause), so the
+    caller never touches an unknown application.
+
+    The process snapshot is taken *before* dispatch.  Every failure there — even a
+    missing pywin32 ``ImportError`` — is an ownership failure, not a "host lacks
+    Office" signal: the environment check belongs to the acceptance entry point
+    (``com_environment()``), so ``DispatchEx`` was never called and must not be
+    reported as a skipped test.
+    """
+    try:
+        before = _enum_processes()
+    except BaseException as exc:
+        raise OfficeOwnershipError(f'无法枚举进程以核对 Office 归属（{exc}）；'
+                                   '未创建也未操作任何实例') from exc
+    app = _dispatch_ex(progid)
+    try:
+        pid = _application_pid(app, progid, before)
+    except BaseException as exc:
+        # Ownership was not proven, so this object is only dropped, never quit.
+        app = None
+        if isinstance(exc, OfficeOwnershipError):
+            raise
+        raise OfficeOwnershipError(f'无法证明 Office 进程归属（{exc}）；'
+                                   '未关闭也未操作任何实例') from exc
     return app, pid
 
 

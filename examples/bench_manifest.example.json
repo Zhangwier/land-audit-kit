@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "note": "基准清单示例。synthetic 样本在 --work-dir 内生成，不读业务原件；换成真实样本时把 file 指向本次会话内只读副本。",
+  "max_bytes": 90000000,
+  "verification": "auto",
+  "pdf_large_policy": "fit",
+  "pytest_marker": "fast",
+  "stage1_batch": {"title": "示例高速东段第一批土地补偿统计表", "village": "示例村委会", "rows": 3},
+  "stage1_profile": "project_profile.example.json",
+  "exclude_nodes": [
+    "tools/tests/test_audit_automation.py::AutomationTests::test_browser_lock_does_not_follow_session_temp",
+    "tools/tests/test_audit_automation.py::AutomationTests::test_local_entry_uses_config_and_unique_run_directories"
+  ],
+  "exclude_note": "两个节点在改前快照里就不稳定：browser_lock 缺 gemini-web-bridge 兄弟目录（环境缺失）；local_entry 偶发同微秒撞名（正是本次修掉的既有缺陷，候选侧已稳定通过）。两棵树同时排除，差异在报告 coverage.excluded_flaky_in_baseline 中原样列出，不隐藏也不计入加速比。",
+  "samples": {
+    "pdf-small": [
+      {"file": "fixtures/small-2p.pdf", "synthetic": {"pages": 2, "lines": 60}, "cache": true}
+    ],
+    "pdf-large": [
+      {"file": "fixtures/large-50p.pdf", "synthetic": {"pages": 50, "lines": 300}, "max_bytes": 90000000},
+      {"file": "fixtures/split-6p.pdf", "synthetic": {"pages": 6, "lines": 80, "images": 2, "size": 900, "seed": 1731}, "max_bytes": 4000000}
+    ]
+  }
+}

@@ -5,6 +5,7 @@ from decimal import Decimal
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -25,6 +26,7 @@ import land_summary
 import print_layout
 import public_check
 import render_opinion
+import run_batch
 
 EXAMPLE_PROFILE = ROOT / "examples" / "project_profile.example.json"
 W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -79,7 +81,17 @@ def make_synthetic_land_table(
     det["BP6"] = "农用地"
     for col in ("BL", "BM", "BN", "BO", "BP"):
         det.column_dimensions[col].hidden = True
-    det.print_area = "'补偿审核明细表'!$A$2:$BK$9"
+    # 与制表器输出保持一致：手动分列符清空、打印区域按可见大分区多段。
+    # （单段整表会被 Excel 自动横切大分区，正是 DETAIL_SINGLE_PRINT_RUN 要拦的退化解。）
+    det.col_breaks.brk = []
+    det_runs = build_audit_table._section_print_runs(
+        [c for c in build_audit_table._col_span("A", "BK") if not det.column_dimensions[c].hidden],
+        build_audit_table.LAND_DET_PRINT_SECTIONS,
+        tail_section=build_audit_table.LAND_DET_TAIL,
+    )
+    det.print_area = ",".join(
+        f"'补偿审核明细表'!${first}$2:${last}$9" for first, last in det_runs
+    )
 
     sum_ws["B6"] = "合成村"
     sum_ws["C6"] = "农用地"
@@ -144,22 +156,24 @@ class KitV12Tests(unittest.TestCase):
         res2 = render_opinion.build_opinion(spec2, out2, EXAMPLE_PROFILE)
         self.assertEqual(res2["opinion_category"], "征收土地及基础青苗补偿")
         d2 = Document(str(out2))
-        self.assertEqual(d2.paragraphs[2].text, "东段第一批")
-        self.assertEqual(d2.paragraphs[3].text, "征收土地及基础青苗补偿")
+        self.assertEqual(d2.paragraphs[2].text, "东段第一批征收土地")
+        self.assertEqual(d2.paragraphs[3].text, "及基础青苗补偿")
         self.assertEqual(d2.paragraphs[23].text, "东段第一批征收土地及基础青苗补偿")
         self.assertEqual(d2.paragraphs[24].text, "的审核意见")
-        self.assertEqual(d2.paragraphs[44].text, "东段第一批征收土地及基础青苗补偿")
-        self.assertEqual(d2.paragraphs[45].text, "的审核意见")
-        self.assertEqual(d2.paragraphs[42].text, "二○二六年十一月二十四日")
-        self.assertEqual(d2.paragraphs[42].alignment, WD_ALIGN_PARAGRAPH.RIGHT)
+        # 封面日期前统一补了第二个 2.0 倍行距空段（与用户手工调整的第五十四批一致），
+        # 日期之后的段落索引整体 +1（日期 42→43、正文标题 44/45→45/46、委托句 48→49）。
+        self.assertEqual(d2.paragraphs[45].text, "东段第一批征收土地及基础青苗补偿")
+        self.assertEqual(d2.paragraphs[46].text, "的审核意见")
+        self.assertEqual(d2.paragraphs[43].text, "二○二六年十一月二十四日")
+        self.assertEqual(d2.paragraphs[43].alignment, WD_ALIGN_PARAGRAPH.RIGHT)
         self.assertNotIn("鱼塘搬迁", "\n".join(p.text for p in d2.paragraphs))
 
         # Check underlines & eastAsia on entrust sentence and amounts
         p29_ul = [r.text for r in d2.paragraphs[29].runs if r.font.underline]
         self.assertEqual(p29_ul, ["壹仟伍佰元整", "1500.00"])
-        p48 = d2.paragraphs[48]
-        self.assertEqual([r.text for r in p48.runs if r.font.underline], ["东段第一批征收土地及基础青苗补偿请款资料"])
-        for r in p48.runs:
+        p_entrust = d2.paragraphs[49]
+        self.assertEqual([r.text for r in p_entrust.runs if r.font.underline], ["东段第一批征收土地及基础青苗补偿请款资料"])
+        for r in p_entrust.runs:
             rfonts = r._element.rPr.find(f"{W_NS}rFonts")
             self.assertIsNotNone(rfonts)
             self.assertEqual(rfonts.get(f"{W_NS}eastAsia"), "仿宋")
@@ -193,6 +207,9 @@ class KitV12Tests(unittest.TestCase):
         res_g = render_opinion.build_opinion(spec_g, out_g, EXAMPLE_PROFILE)
         self.assertEqual(res_g["opinion_category"], "坟墓迁移补偿")
         dg = Document(str(out_g))
+        # 坟墓封面：第 2 行「批次 + 坟墓迁移补偿」，第 3 行为空段落（2026-12 口径）。
+        self.assertEqual(dg.paragraphs[2].text, "东段第四批坟墓迁移补偿")
+        self.assertEqual(dg.paragraphs[3].text, "")
         self.assertEqual(dg.paragraphs[23].text, "东段第四批坟墓迁移补偿")
         self.assertEqual(dg.paragraphs[24].text, "的审核意见")
 
@@ -394,6 +411,8 @@ class KitV12Tests(unittest.TestCase):
         if "tree" in categories:
             for r in ("45", "46", "47", "48", "49"):
                 rows[r] = {"scan": "√"}
+            # 竹果木补偿协议书（第50行）在含竹果木批次同样可见，必须勾选
+            rows["50"] = {"scan": "√"}
         chk_p = folder / "征地拆迁资料符合性核查表（改）.xlsx"
         fill_checklist.fill_checklist(
             {
@@ -422,7 +441,9 @@ class KitV12Tests(unittest.TestCase):
         doc = Document(str(op1))
         for r in doc.paragraphs[29].runs:
             r.font.underline = False
-        for r in doc.paragraphs[48].runs:
+        # 封面日期前多了一个空段，正文索引整体 +1；按文本定位委托句，不再写死索引
+        entrust_p = next(p for p in doc.paragraphs if p.text.startswith("受贵单位委托"))
+        for r in entrust_p.runs:
             r.font.underline = False
             rf = r._element.rPr.find(f"{W_NS}rFonts")
             if rf is not None:
@@ -911,7 +932,191 @@ class KitV12Tests(unittest.TestCase):
         self.assertEqual(lint_stage2["errors"], 0, msg=json.dumps(lint_stage2["findings"], ensure_ascii=False))
         self.assertNotIn("BLANK_COMPLIANCE_SECTION", {x["code"] for x in lint_stage2["findings"]})
 
+    def test_strip_project_prefix_helper_cases(self):
+        short, full = "示例高速", "示例高速公路项目"
+        # 普通带简称前缀
+        self.assertEqual(render_opinion.strip_project_prefix("示例高速东段第一批", full, short), "东段第一批")
+        # 简称后紧跟「公路」（“示例高速公路东段第一批”不能被截成“公路东段第一批”）
+        self.assertEqual(render_opinion.strip_project_prefix("示例高速公路东段第一批", full, short), "东段第一批")
+        # 简称后紧跟「项目」
+        self.assertEqual(render_opinion.strip_project_prefix("示例高速项目东段第一批", full, short), "东段第一批")
+        # 全称 + 简称叠加前缀
+        self.assertEqual(
+            render_opinion.strip_project_prefix("示例高速公路项目示例高速东段第一批", full, short),
+            "东段第一批",
+        )
+        self.assertEqual(render_opinion.strip_project_prefix("示例高速公路项目东段第一批", full, short), "东段第一批")
+        # 仅简称本身：绝不返回空串
+        self.assertEqual(render_opinion.strip_project_prefix("示例高速", full, short), "示例高速")
+        self.assertEqual(render_opinion.strip_project_prefix("示例高速公路项目", full, short), "示例高速公路项目")
+        # 不含前缀 / 空输入
+        self.assertEqual(render_opinion.strip_project_prefix("东段第一批", full, short), "东段第一批")
+        self.assertEqual(render_opinion.strip_project_prefix("", full, short), "")
+        # 含【】的占位符不参与剥离
+        self.assertEqual(
+            render_opinion.strip_project_prefix("【项目简称】东段第一批", "【项目名称】", "【项目简称】"),
+            "【项目简称】东段第一批",
+        )
 
+    def test_render_opinion_keeps_project_short_once_with_prefixed_batch(self):
+        # spec['batch'] 带项目简称前缀：封面/金额页标题/正文标题/委托句/费用句只保留一次简称
+        out = self.root / "prefix_payment.docx"
+        spec = self._base_payment_spec(["land", "crop"], batch="示例高速东段第一批", submitted="1200.00")
+        # 基本情况句由调用方（run_batch）以剥离后的 batch 生成，这里同样先归一化
+        spec["overview_summary"] = spec["overview_summary"].replace("示例高速东段第一批", "东段第一批")
+        render_opinion.build_opinion(spec, out, EXAMPLE_PROFILE)
+        doc = Document(str(out))
+        texts = [p.text for p in doc.paragraphs]
+        self.assertEqual(texts[1], "示例高速公路项目")
+        self.assertEqual(texts[2], "东段第一批征收土地")
+        self.assertEqual(texts[3], "及基础青苗补偿")
+        self.assertEqual(texts[22], "示例高速公路项目")
+        self.assertEqual(texts[23], "东段第一批征收土地及基础青苗补偿")
+        # 金额页标题与正文标题各一次，合计两次，且都不带重复前缀
+        self.assertEqual(texts.count("东段第一批征收土地及基础青苗补偿"), 2)
+
+        entrust = next(p for p in doc.paragraphs if p.text.startswith("受贵单位委托"))
+        self.assertEqual(
+            entrust.text,
+            "受贵单位委托，我公司对示例高速公路项目东段第一批征收土地及基础青苗补偿请款资料进行了审核，"
+            "审核情况如下：",
+        )
+        self.assertEqual(
+            [r.text for r in entrust.runs if r.font.underline],
+            ["东段第一批征收土地及基础青苗补偿请款资料"],
+        )
+
+        i_fee = next(i for i, t in enumerate(texts) if t.strip() == "（二）补偿费用审核")
+        fee_text = texts[i_fee + 1]
+        self.assertTrue(
+            fee_text.startswith("示例高速公路项目东段第一批征收土地及基础青苗补偿送审金额为"),
+            fee_text,
+        )
+        self.assertNotIn("项目示例高速", fee_text)
+
+        # 附表名仍正常补一次 project_short
+        i_att = next(i for i, t in enumerate(texts) if t.strip() == "附表：")
+        atts = [t for t in texts[i_att + 1 :] if t.strip()]
+        self.assertEqual(atts[0], "1.示例高速东段第一批征收土地及基础青苗补偿审核汇总表")
+        self.assertEqual(atts[1], "2.示例高速东段第一批征收土地及基础青苗补偿审核明细表")
+        self.assertEqual(sum(1 for t in texts if "示例高速东段第一批" in t), 2)
+        _, issues = public_check.office_text(out)
+        self.assertEqual(issues, [])
+
+        # 初审：title_prefix 精确保留一次 project_short（不出现全称+简称或双简称）
+        init_out = self.root / "prefix_initial.docx"
+        render_opinion.build_opinion(
+            {
+                "stage": "INITIAL",
+                "categories": ["land", "crop"],
+                "batch": "示例高速东段第一批",
+                "audit_date": "2026-11-24",
+                "findings": ["征收土地红线图未加盖测绘公司的公章，请完善。"],
+            },
+            init_out,
+            EXAMPLE_PROFILE,
+        )
+        di = Document(str(init_out))
+        self.assertEqual(di.paragraphs[0].text, "示例高速东段第一批征收土地及基础青苗补偿初审意见")
+
+    def test_run_batch_stage1_strips_prefixed_batch(self):
+        src = self.root / "stage1_prefix_src"
+        src.mkdir()
+        wb = Workbook()
+        ws = wb.active
+        ws["A1"] = "示例高速东段第一批土地补偿统计表"
+        ws["A3"] = "村（居）委会：示例村委会"
+        ws["A4"], ws["B4"] = "土地测量地号", "户主"
+        ws["C6"], ws["D6"], ws["J6"], ws["K6"] = "合计面积", "农用地", "补偿标准", "补偿金额"
+        ws["L6"], ws["M6"], ws["N6"], ws["O6"] = "留用地面积", "留用地标准", "留用地金额", "小计"
+        ws["P6"], ws["Q6"], ws["R6"], ws["AC6"] = "青苗面积", "青苗标准", "青苗金额", "合计金额"
+        ws.merge_cells("A4:A6")
+        ws["A7"], ws["B7"], ws["C7"], ws["D7"] = "SYN601", "示例户", 1.0, 1.0
+        ws["J7"], ws["K7"] = 10000.0, 10000.0
+        ws["L7"], ws["M7"], ws["N7"], ws["O7"] = 0.15, 20000.0, 3000.0, 13000.0
+        ws["P7"], ws["Q7"], ws["R7"] = 1.0, 2000.0, 2000.0
+        ws["AC7"] = 15000.0
+        ws["A8"], ws["AC8"] = "合计", 15000.0
+        wb.save(src / "示例高速东段第一批土地、青苗补偿汇总表.xlsx")
+        wb.close()
+        (src / "1.土地补偿协议书.pdf").write_bytes(b"%PDF-1.4")
+        (src / "2.八方签字明细表.pdf").write_bytes(b"%PDF-1.4")
+
+        work = self.root / "stage1_prefix_work"
+        out = self.root / "stage1_prefix_out"
+        rc = run_batch.main([
+            "stage1", "--source", str(src), "--out", str(out), "--work", str(work),
+            "--profile", str(EXAMPLE_PROFILE), "--recalc", "none",
+            "--batch", "示例高速东段第一批",
+        ])
+        self.assertEqual(rc, 0)
+        meta = json.loads((work / "run_meta.json").read_text(encoding="utf-8"))
+        op_spec = json.loads((work / "opinion_spec.json").read_text(encoding="utf-8"))
+        table_spec = json.loads((work / "table_spec.json").read_text(encoding="utf-8"))
+        chk_spec = json.loads((work / "checklist_spec.json").read_text(encoding="utf-8"))
+        for spec in (meta, op_spec, table_spec, chk_spec):
+            self.assertEqual(spec["batch"], "东段第一批")
+        self.assertNotIn("示例高速", op_spec["overview_summary"])
+        self.assertNotIn("示例高速公路项目", op_spec["overview_summary"])
+
+        # 文件名与审核表标题仍正常带一次 short_name，不出现双简称
+        audit_name = Path(meta["audit_xlsx"]).name
+        opinion_name = Path(meta["opinion_docx"]).name
+        self.assertEqual(audit_name.count("示例高速"), 1, audit_name)
+        self.assertEqual(opinion_name.count("示例高速"), 1, opinion_name)
+        self.assertTrue(audit_name.startswith("示例高速东段第一批"), audit_name)
+        self.assertTrue(opinion_name.startswith("示例高速东段第一批"), opinion_name)
+
+        op_doc = Document(str(Path(meta["opinion_docx"])))
+        self.assertEqual(op_doc.paragraphs[2].text, "东段第一批征收土地")
+        self.assertEqual(op_doc.paragraphs[3].text, "及基础青苗补偿")
+        op_text = "\n".join(p.text for p in op_doc.paragraphs)
+        self.assertNotIn("示例高速公路项目示例高速", op_text)
+
+        lint = batch_lint.lint_target(out, EXAMPLE_PROFILE)
+        self.assertEqual(lint["errors"], 0, msg=json.dumps(lint["findings"], ensure_ascii=False))
+
+    def test_batch_lint_flags_duplicate_project_short(self):
+        short, full = "示例高速", "示例高速公路项目"
+
+        # 1) 封面/标题相邻段：前段恰为全称、后段以简称开头
+        d_title = self.root / "dup_title"
+        op_t, _, _ = self._build_clean_batch(d_title, categories=("land", "pond"), has_land_crop=False)
+        doc_t = Document(str(op_t))
+        doc_t.paragraphs[2].runs[0].text = short + "东段第一批"
+        doc_t.save(str(op_t))
+        res_t = batch_lint.lint_target(d_title, EXAMPLE_PROFILE)
+        dup_t = [x for x in res_t["findings"] if x["code"] == "DUPLICATE_PROJECT_SHORT_IN_OPINION"]
+        self.assertTrue(dup_t, json.dumps(res_t["findings"], ensure_ascii=False))
+        self.assertEqual({x["severity"] for x in dup_t}, {"ERROR"})
+        self.assertEqual({x["area"] for x in dup_t}, {"names"})
+        self.assertTrue(any(x["location"] == "Word!P2" for x in dup_t))
+        self.assertIn(full, doc_t.paragraphs[1].text)
+
+        # 2) 正文段内：全称后紧跟（可选空白）简称
+        d_body = self.root / "dup_body"
+        op_b, _, _ = self._build_clean_batch(d_body, categories=("land", "pond"), has_land_crop=False)
+        doc_b = Document(str(op_b))
+        i_fee = next(i for i, p in enumerate(doc_b.paragraphs) if p.text.strip() == "（二）补偿费用审核")
+        fee_par = doc_b.paragraphs[i_fee + 1]
+        fee_par.runs[0].text = fee_par.runs[0].text.replace(full, full + short, 1)
+        doc_b.save(str(op_b))
+        res_b = batch_lint.lint_target(d_body, EXAMPLE_PROFILE)
+        dup_b = [x for x in res_b["findings"] if x["code"] == "DUPLICATE_PROJECT_SHORT_IN_OPINION"]
+        self.assertTrue(dup_b, json.dumps(res_b["findings"], ensure_ascii=False))
+        self.assertEqual({x["severity"] for x in dup_b}, {"ERROR"})
+        self.assertTrue(any(x["location"] == f"Word!P{i_fee + 1}" for x in dup_b), dup_b)
+
+        # 3) 正常（batch 已剥离）的干净批次不误报
+        d_clean = self.root / "dup_clean"
+        self._build_clean_batch(d_clean, categories=("land", "pond"), has_land_crop=False)
+        res_clean = batch_lint.lint_target(d_clean, EXAMPLE_PROFILE)
+        self.assertNotIn(
+            "DUPLICATE_PROJECT_SHORT_IN_OPINION",
+            {x["code"] for x in res_clean["findings"]},
+            msg=json.dumps(res_clean["findings"], ensure_ascii=False),
+        )
+        self.assertEqual(res_clean["errors"], 0, msg=json.dumps(res_clean["findings"], ensure_ascii=False))
 
     def test_pond_basis_auto_strip_and_opinion_style_lints(self) -> None:
         # 1) land+crop+tree without pond auto-strips 《鱼塘补偿协议书》 from combined basis line
@@ -968,6 +1173,167 @@ class KitV12Tests(unittest.TestCase):
         self.assertEqual(codes.get("OPINION_STYLE_FILE_EXT"), "WARN")
         self.assertEqual(codes.get("OPINION_STYLE_COMMA_SCAN"), "WARN")
         self.assertEqual(codes.get("OPINION_STYLE_TABLE_BOOK_TITLE"), "WARN")
+
+    def test_forbidden_bureaucratic_phrases_and_parcel_tag_style(self) -> None:
+        # 1) 公文腔禁词与照抄原件扫描文件名 -> FORBIDDEN_TEXT (ERROR)
+        prof = render_opinion.load_profile(EXAMPLE_PROFILE)
+        forbidden_doc = self.root / "forbidden_phrases.docx"
+        d = Document()
+        for line in (
+            "示例高速东段第一批补偿审核意见",
+            "三、审核意见",
+            "（一）合规性审查",
+            "1. 土地补偿登记明细表（扫描件P3）中，卷内附件未见签章，请核实。",
+            "2. 土地补偿登记明细表（扫描件P3）中，登记面积载明为1.0000亩，请核实。",
+            "3. 补偿登记资料所载金额为1000.00元，请核实。",
+            "4. 请核对按顺序扫描件中的签字页，请核实。",
+            "二○二六年十一月二十四日",
+        ):
+            p = d.add_paragraph()
+            render_opinion.set_runs(p, [(line, False)], "仿宋", 14.0)
+        d.save(str(forbidden_doc))
+        lc_forbidden = batch_lint.LintCollector("forbidden_phrases")
+        batch_lint._check_opinion(lc_forbidden, forbidden_doc, "PAYMENT", {"kind": "unknown"}, [], prof, [], [])
+        forbidden_items = [x for x in lc_forbidden.items if x["code"] == "FORBIDDEN_TEXT"]
+        self.assertGreaterEqual(len(forbidden_items), 4)
+        self.assertTrue(all(x["severity"] == "ERROR" for x in forbidden_items))
+
+        # 2) 测量地号后人名/金额括注 -> OPINION_STYLE_PARCEL_PERSON_AMOUNT_TAG (WARN)
+        self.assertTrue(batch_lint._parcel_tag_has_person_or_amount("测量地号A001（张三）的登记面积有误，请核实。"))
+        self.assertTrue(batch_lint._parcel_tag_has_person_or_amount("测量地号A002（张三，基础青苗866.80元）的补偿有误，请核实。"))
+        self.assertFalse(batch_lint._parcel_tag_has_person_or_amount("测量地号A003（0.0458亩）的青苗计补依据不足，请核实。"))
+        self.assertFalse(batch_lint._parcel_tag_has_person_or_amount("测量地号A004（0.12亩、0.05亩）的青苗计补依据不足，请核实。"))
+
+        tag_doc = self.root / "parcel_tag.docx"
+        d_tag = Document()
+        for line in (
+            "示例高速东段第一批补偿审核意见",
+            "三、审核意见",
+            "（一）合规性审查",
+            "1. 测量地号A001（张三）的登记面积有误，请核实。",
+            "2. 测量地号A002（张三，基础青苗866.80元）的补偿有误，请核实。",
+            "二○二六年十一月二十四日",
+        ):
+            p = d_tag.add_paragraph()
+            render_opinion.set_runs(p, [(line, False)], "仿宋", 14.0)
+        d_tag.save(str(tag_doc))
+        lc_tag = batch_lint.LintCollector("parcel_tag")
+        batch_lint._check_opinion(lc_tag, tag_doc, "PAYMENT", {"kind": "unknown"}, [], prof, [], [])
+        tag_items = [x for x in lc_tag.items if x["code"] == "OPINION_STYLE_PARCEL_PERSON_AMOUNT_TAG"]
+        self.assertTrue(tag_items)
+        self.assertTrue(all(x["severity"] == "WARN" for x in tag_items))
+
+        area_doc = self.root / "parcel_area_only.docx"
+        d_area = Document()
+        for line in (
+            "示例高速东段第一批补偿审核意见",
+            "三、审核意见",
+            "（一）合规性审查",
+            "1. 测量地号A003（0.0458亩）的青苗计补依据不足，请核实。",
+            "2. 测量地号A004（0.12亩、0.05亩）的青苗计补依据不足，请核实。",
+            "二○二六年十一月二十四日",
+        ):
+            p = d_area.add_paragraph()
+            render_opinion.set_runs(p, [(line, False)], "仿宋", 14.0)
+        d_area.save(str(area_doc))
+        lc_area = batch_lint.LintCollector("parcel_area_only")
+        batch_lint._check_opinion(lc_area, area_doc, "PAYMENT", {"kind": "unknown"}, [], prof, [], [])
+        self.assertNotIn("OPINION_STYLE_PARCEL_PERSON_AMOUNT_TAG", {x["code"] for x in lc_area.items})
+
+        # 3) 句式目录所有 template 不含公文腔禁词
+        catalog = json.loads((ROOT / "catalog" / "opinions_catalog.json").read_text(encoding="utf-8"))
+        offenders = [row["id"] for row in catalog if re.search(r"卷内|载明|所载", row["template"])]
+        self.assertEqual(offenders, [])
+
+    def test_example_profile_suppression_and_forbidden_patterns(self) -> None:
+        """公开示例 Profile 的 11 条抑制项与新增禁词必须被 batch_lint 真正拦截。"""
+        prof = render_opinion.load_profile(EXAMPLE_PROFILE)
+        rules = prof["opinion"]["suppressed_findings"]
+        # 2 条原有 + 8 条通用 + 1 条整改说明未见单位签章，共 11 条，且不含任何地方单位名
+        self.assertEqual(len(rules), 11)
+        self.assertEqual(
+            [r["id"] for r in rules],
+            [
+                "id_expiry", "blank_sign_date", "party_b_stamp_with_sig", "minor_typo",
+                "raw_form_8party", "prelude_blank_area", "uppercase_amount_blank",
+                "no_bank_branch", "protocol_number_blank", "raw_form_blank_price",
+                "rectification_no_stamp",
+            ],
+        )
+        raw = EXAMPLE_PROFILE.read_text(encoding="utf-8")
+        for term in ("茂名", "化州", "化北", "指挥部办公室"):
+            self.assertNotIn(term, raw, msg=f"示例 Profile 含地方单位名: {term}")
+
+        # 每条抑制项给出一句会命中它的意见，均须报 SUPPRESSED_FINDING（ERROR）
+        cases = {
+            "id_expiry": "身份证有效期已过期，请核实。",
+            "blank_sign_date": "协议书签署日期空白，请核实。",
+            "party_b_stamp_with_sig": "协议书乙方（盖章）栏空白，请核实。",
+            "minor_typo": "登记表存在不影响理解的文字瑕疵，请核实。",
+            "raw_form_8party": "原始登记表缺八方签章，请补充完善。",
+            "prelude_blank_area": "协议书前言需征收乙方集体所有土地未填，请核实。",
+            "uppercase_amount_blank": "协议书未填写大写金额，请补充完善。",
+            "no_bank_branch": "协议书未填列具体开户支行，请补充完善。",
+            "protocol_number_blank": "协议书编号空白，请补充完善。",
+            "raw_form_blank_price": "原始登记表单价栏空白，请补充完善。",
+            "rectification_no_stamp": "整改情况说明未加盖公章，请补充完善。",
+        }
+        self.assertEqual(set(cases), {r["id"] for r in rules})
+        for rid, line in cases.items():
+            doc_path = self.root / f"suppressed_{rid}.docx"
+            d = Document()
+            for text in (
+                "示例高速东段第一批征收土地及基础青苗补偿的审核意见",
+                "三、审核意见",
+                "（一）合规性审查",
+                f"1. {line}",
+                "二○二六年十一月二十四日",
+            ):
+                p = d.add_paragraph()
+                render_opinion.set_runs(p, [(text, False)], "仿宋", 14.0)
+            d.save(str(doc_path))
+            lc = batch_lint.LintCollector(f"suppressed_{rid}")
+            batch_lint._check_opinion(lc, doc_path, "PAYMENT", {"kind": "unknown"}, [], prof, [], [])
+            hits = [x for x in lc.items if x["code"] == "SUPPRESSED_FINDING"]
+            self.assertEqual(len(hits), 1, msg=f"{rid}: {json.dumps(lc.items, ensure_ascii=False)}")
+            self.assertEqual(hits[0]["severity"], "ERROR")
+
+        # 新增禁词：不具名指代与扩后的不规范结尾词都须命中 FORBIDDEN_TEXT
+        self.assertIn("上述补偿协议|上述协议", prof["opinion"]["forbidden_text_patterns"]["指代前文不具名"])
+        endings = prof["opinion"]["forbidden_text_patterns"]["不规范结尾词"]
+        for ending in ("请修正", "请核实补充", "请核实更正", "请核实更新", "请重新打印报送", "请核实并剔除后重新报送"):
+            self.assertIn(ending, endings)
+
+        forbidden_lines = (
+            "上述补偿协议金额为1000.00元，请核实。",
+            "上述协议附件缺少开户证明，请补充完善。",
+            "登记面积与协议不一致，请核实更新。",
+            "请重新打印报送。",
+            "请核实并剔除后重新报送。",
+        )
+        for i, line in enumerate(forbidden_lines):
+            doc_path = self.root / f"forbidden_new_{i}.docx"
+            d = Document()
+            for text in (
+                "示例高速东段第一批征收土地及基础青苗补偿的审核意见",
+                "三、审核意见",
+                "（一）合规性审查",
+                f"1. {line}",
+                "二○二六年十一月二十四日",
+            ):
+                p = d.add_paragraph()
+                render_opinion.set_runs(p, [(text, False)], "仿宋", 14.0)
+            d.save(str(doc_path))
+            lc = batch_lint.LintCollector(f"forbidden_new_{i}")
+            batch_lint._check_opinion(lc, doc_path, "PAYMENT", {"kind": "unknown"}, [], prof, [], [])
+            codes = {x["code"] for x in lc.items}
+            self.assertIn("FORBIDDEN_TEXT", codes, msg=f"{line}: {json.dumps(lc.items, ensure_ascii=False)}")
+
+        # 内置默认 Profile 与示例保持一致（工具不传 --profile 时同样拦截）
+        default_forbidden = render_opinion.DEFAULT_PROFILE["opinion"]["forbidden_text_patterns"]
+        self.assertIn("上述补偿协议|上述协议", default_forbidden["指代前文不具名"])
+        self.assertIn("请核实更新", default_forbidden["不规范结尾词"])
+        self.assertIn("请核实并剔除后重新报送", default_forbidden["不规范结尾词"])
 
     def test_build_audit_table_land_n1_road_and_extract(self) -> None:
         # 1) Single-row land batch with zero-comp road row and crop compensation
@@ -1694,6 +2060,368 @@ class KitV12Tests(unittest.TestCase):
                 render_opinion.set_runs(p, [("送审金额为1500.00元，审核金额为1400.00元，核减100.00元（原因待核实）。", False)], "仿宋", 16.0)
         doc4b.save(str(op4))
         self.assertIn("FEE_DELTA_MISSING_REASON", {x["code"] for x in batch_lint.lint_target(d4, EXAMPLE_PROFILE)["findings"]})
+
+
+    def test_protocol_basis_switch_by_kind(self) -> None:
+        """纯坟墓/纯房屋批次第 10 条按类别切换；混合类别与显式依据不改写。"""
+        profile = render_opinion.load_profile(EXAMPLE_PROFILE)
+        land_protocols = [
+            "《示例补偿标准》（示政〔2024〕1号）",
+            "《征地补偿安置协议书》",
+            "《地上青苗征收补偿协议》",
+        ]
+
+        # 1) 类别判定：只有纯坟墓/纯房屋（不含 land）才切换
+        self.assertEqual(render_opinion.protocol_basis_kind(["grave"]), "grave")
+        self.assertEqual(render_opinion.protocol_basis_kind(["building"]), "building")
+        self.assertEqual(render_opinion.protocol_basis_kind(["GRAVE"]), "grave")
+        self.assertIsNone(render_opinion.protocol_basis_kind(["land", "grave"]))
+        self.assertIsNone(render_opinion.protocol_basis_kind(["land"]))
+        self.assertIsNone(render_opinion.protocol_basis_kind([]))
+        self.assertEqual(render_opinion.protocol_basis_kind([], "grave"), "grave")
+        self.assertIsNone(render_opinion.protocol_basis_kind(["land"], "grave"))
+
+        # 2) 只替换土地/青苗主协议；其余条目原样保留，重复条目去重
+        self.assertEqual(
+            render_opinion.switch_protocol_basis(land_protocols, "grave", profile),
+            ["《示例补偿标准》（示政〔2024〕1号）", "《坟墓迁移补偿协议书》等。"],
+        )
+        self.assertEqual(
+            render_opinion.switch_protocol_basis(land_protocols, "building", profile),
+            [
+                "《示例补偿标准》（示政〔2024〕1号）",
+                "《房屋征收补偿安置协议书》《征收地上构建物补偿协议书》等。",
+            ],
+        )
+        # 已是定制非土地协议的依据原样保留
+        self.assertEqual(
+            render_opinion.switch_protocol_basis(["《坟墓迁移补偿协议书》等。"], "grave", profile),
+            ["《坟墓迁移补偿协议书》等。"],
+        )
+        # 无类别（混合/土地批次）不改写
+        self.assertEqual(
+            render_opinion.switch_protocol_basis(land_protocols, None, profile), land_protocols
+        )
+
+        # 3) Profile 的 protocol_basis_by_kind 可覆盖内置默认值
+        custom = json.loads(EXAMPLE_PROFILE.read_text(encoding="utf-8"))
+        custom.setdefault("opinion", {})["protocol_basis_by_kind"] = {"grave": "《示例坟墓协议》等。"}
+        self.assertEqual(
+            render_opinion.switch_protocol_basis(land_protocols, "grave", custom)[-1],
+            "《示例坟墓协议》等。",
+        )
+
+        # 4) run_batch 取依据：未显式给 --bases/table_spec["bases"] 时按类别切换
+        resolved = run_batch._resolve_bases(
+            None, None, EXAMPLE_PROFILE, {"kind": "grave", "categories": ["grave"]}
+        )
+        self.assertNotIn("《征地补偿安置协议书》", resolved)
+        self.assertIn("《坟墓迁移补偿协议书》等。", resolved)
+        resolved_b = run_batch._resolve_bases(
+            None, None, EXAMPLE_PROFILE, {"kind": "building", "categories": ["building"]}
+        )
+        self.assertIn("《房屋征收补偿安置协议书》《征收地上构建物补偿协议书》等。", resolved_b)
+        # 显式 table_spec["bases"] 一律原样返回（人工已定的依据不再改写）
+        explicit = ["《征地补偿安置协议书》"]
+        self.assertEqual(
+            run_batch._resolve_bases(None, None, EXAMPLE_PROFILE, {"kind": "grave", "bases": explicit}),
+            explicit,
+        )
+
+        # 5) render_payment：二、审核依据 里的土地协议被替换，且不出现两条重复协议
+        out = self.root / "grave_basis.docx"
+        spec = {
+            "stage": "PAYMENT",
+            "categories": ["grave"],
+            "batch": "东段第九批",
+            "audit_date": "2026-11-24",
+            "amounts": {"submitted": "2000.00", "audited": "2000.00", "delta": "0.00"},
+            "overview_summary": "根据本批送审资料，东段第九批送审补偿金额为2000.00元，其中：",
+            "overview_items": [{"text": "（一）迁移坟墓1穴，补偿2000.00元。", "amount": "2000.00"}],
+            "bases": land_protocols,
+            "findings": [],
+        }
+        render_opinion.build_opinion(spec, out, EXAMPLE_PROFILE)
+        paras = [p.text for p in Document(str(out)).paragraphs]
+        i1 = next(i for i, t in enumerate(paras) if t.strip().startswith("二、审核依据"))
+        i2 = next(i for i, t in enumerate(paras) if i > i1 and t.strip().startswith("三、审核意见"))
+        bases = [t for t in paras[i1 + 1: i2] if t.strip()]
+        self.assertEqual(sum("坟墓迁移补偿协议书" in t for t in bases), 1, msg=bases)
+        self.assertFalse(any("征地补偿安置协议书" in t or "青苗征收补偿协议" in t for t in bases), msg=bases)
+        self.assertTrue(any("示例补偿标准" in t for t in bases), msg=bases)
+
+    def test_page_setup_helpers_keep_single_scale_mode(self) -> None:
+        """百分比 scale 与 fitToPage 互斥；期望段数按生成器同一套分区规则计算。"""
+        from openpyxl import Workbook as _Workbook
+        from openpyxl.worksheet.properties import PageSetupProperties
+
+        ws = _Workbook().active
+        ws.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)
+        ws.page_setup.fitToWidth = 1
+        ws.page_setup.fitToHeight = 1
+        ws.col_breaks.brk = [1, 2]
+        build_audit_table.set_percent_scale(ws, 42)
+        self.assertFalse(ws.sheet_properties.pageSetUpPr.fitToPage)
+        self.assertEqual(ws.page_setup.scale, 42)
+        self.assertIsNone(ws.page_setup.fitToWidth)
+        self.assertIsNone(ws.page_setup.fitToHeight)
+
+        build_audit_table.set_fit_to_page(ws, fit_to_height=0)
+        self.assertTrue(ws.sheet_properties.pageSetUpPr.fitToPage)
+        self.assertIsNone(ws.page_setup.scale)
+        self.assertEqual((ws.page_setup.fitToWidth, ws.page_setup.fitToHeight), (1, 0))
+        self.assertEqual(list(ws.col_breaks.brk), [])
+
+        # scale=None 时不得改动 fitToPage 态（不误清合法单页宽设置）
+        ws2 = _Workbook().active
+        ws2.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)
+        build_audit_table.set_percent_scale(ws2, None)
+        self.assertTrue(ws2.sheet_properties.pageSetUpPr.fitToPage)
+        self.assertIsNone(ws2.page_setup.scale)
+
+        # 期望打印段数：三个大分区整块可见 -> 3 段；中间分区整块隐藏 -> 相邻合并成 1 段
+        blank = _Workbook().active
+        self.assertEqual(batch_lint._expected_detail_print_runs(blank), 3)
+        for col in build_audit_table._col_span("AD", "AT"):
+            blank.column_dimensions[col].hidden = True
+        self.assertEqual(batch_lint._expected_detail_print_runs(blank), 1)
+
+    def test_restore_page_setup_after_external_save(self) -> None:
+        """重算软件会省略等于 OOXML 默认值的 fitToWidth/fitToHeight，回写后必须显式存在。"""
+        from openpyxl.worksheet.properties import PageSetupProperties
+
+        path = self.root / "ps_restore.xlsx"
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "示例明细表"
+        ws["A1"] = "示例"
+        ws.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)
+        ws.page_setup.fitToWidth = None
+        ws.page_setup.fitToHeight = None
+        wb.save(path)
+        wb.close()
+
+        fit_state = {"fit_to_page": True, "scale": None, "fit_to_width": 1, "fit_to_height": 0}
+        build_audit_table.restore_page_setup(path, {"示例明细表": fit_state})
+        wb2 = load_workbook(path)
+        ws2 = wb2["示例明细表"]
+        self.assertTrue(ws2.sheet_properties.pageSetUpPr.fitToPage)
+        self.assertIsNone(ws2.page_setup.scale)
+        self.assertEqual(ws2.page_setup.fitToWidth, 1)
+        self.assertEqual(ws2.page_setup.fitToHeight, 0)
+        wb2.close()
+
+        # 幂等：口径已正确时不再改写文件
+        before = path.read_bytes()
+        build_audit_table.restore_page_setup(path, {"示例明细表": fit_state})
+        self.assertEqual(path.read_bytes(), before)
+
+        # 百分比缩放表：写回 scale 并清掉 fitToWidth/fitToHeight（保留唯一口径）
+        pct_state = {"fit_to_page": False, "scale": 42, "fit_to_width": None, "fit_to_height": None}
+        build_audit_table.restore_page_setup(path, {"示例明细表": pct_state})
+        wb3 = load_workbook(path)
+        ws3 = wb3["示例明细表"]
+        self.assertFalse(bool(getattr(ws3.sheet_properties.pageSetUpPr, "fitToPage", False)))
+        self.assertEqual(ws3.page_setup.scale, 42)
+        self.assertIsNone(ws3.page_setup.fitToWidth)
+        self.assertIsNone(ws3.page_setup.fitToHeight)
+        wb3.close()
+
+    def test_build_audit_table_page_setup_is_single_valued(self) -> None:
+        """制表器落盘只有一种缩放口径；土地明细多分区必须多段打印区域。"""
+        land_out = self.root / "ps_land.xlsx"
+        build_audit_table.build_audit_table(
+            {
+                "kind": "land",
+                "categories": ["land", "crop"],
+                "batch": "东段第一批",
+                "village": "示例村",
+                "reserve_ratio": 0.15,
+                "rows": [
+                    {
+                        "id": "SYN301",
+                        "name": "示例组",
+                        "category": "其他农用地",
+                        "areas": {"其他农用地": 0.5},
+                        "land_std": None,
+                        "land_amt": 0.0,
+                        "res_area": 0.0,
+                        "res_std": 0.0,
+                        "res_amt": 0.0,
+                        "crop_area": 0.5,
+                        "crop_type": "一般青苗",
+                        "crop_std": 3000.0,
+                        "crop_amt": 1500.0,
+                    }
+                ],
+            },
+            land_out,
+            EXAMPLE_PROFILE,
+        )
+        wb = load_workbook(land_out)
+        det = wb["补偿审核明细表"]
+        sm = wb["补偿审核汇总表"]
+        for ws in (det, sm):
+            fit = bool(getattr(ws.sheet_properties.pageSetUpPr, "fitToPage", False))
+            if fit:
+                self.assertIsNone(ws.page_setup.scale, msg=f"{ws.title} fitToPage 与 scale 并存")
+                self.assertGreaterEqual(int(ws.page_setup.fitToWidth or 0), 1, msg=ws.title)
+            else:
+                self.assertIsNotNone(ws.page_setup.scale, msg=f"{ws.title} 两种缩放口径都没有")
+        self.assertEqual(list(det.col_breaks.brk), [])
+        raw = det.print_area if isinstance(det.print_area, list) else [str(det.print_area)]
+        areas: list[str] = []
+        for entry in raw:
+            areas.extend(batch_lint._split_print_areas(str(entry)))
+        self.assertGreaterEqual(len(areas), 2, msg=f"土地明细多分区却只有 {len(areas)} 段: {areas}")
+        self.assertEqual(len(areas), batch_lint._expected_detail_print_runs(det))
+        wb.close()
+
+        for kind, spec, output in (
+            (
+                "building",
+                {
+                    "kind": "building",
+                    "categories": ["building"],
+                    "batch": "东段第三批",
+                    "village": "示例村",
+                    "rows": [
+                        {
+                            "id": "SYN_B11",
+                            "name": "示例户",
+                            "item": "砖墙",
+                            "unit": "㎡",
+                            "qty": 10.0,
+                            "std": 100.0,
+                            "amt": 1000.0,
+                        }
+                    ],
+                },
+                self.root / "ps_building.xlsx",
+            ),
+            (
+                "grave",
+                {
+                    "kind": "grave",
+                    "categories": ["grave"],
+                    "batch": "东段第四批",
+                    "rows": [
+                        {
+                            "grave_id": "M11",
+                            "land_id": "SYN11",
+                            "name": "示例户甲",
+                            "village": "示例一村",
+                            "place": "山坡",
+                            "grave_type": "单穴",
+                            "qty": 1,
+                            "std": 2000.0,
+                            "amt": 2000.0,
+                        }
+                    ],
+                },
+                self.root / "ps_grave.xlsx",
+            ),
+        ):
+            build_audit_table.build_audit_table(spec, output, EXAMPLE_PROFILE)
+            wb_k = load_workbook(output)
+            det_k = next(wb_k[s] for s in wb_k.sheetnames if s.endswith("审核明细表"))
+            sm_k = next(wb_k[s] for s in wb_k.sheetnames if s.endswith("审核汇总表"))
+            for ws_k, expected_height in ((det_k, 0), (sm_k, 1)):
+                self.assertTrue(
+                    ws_k.sheet_properties.pageSetUpPr.fitToPage, msg=f"{kind}/{ws_k.title} 应 fitToPage=True"
+                )
+                self.assertIsNone(ws_k.page_setup.scale, msg=f"{kind}/{ws_k.title} 仍残留 scale")
+                self.assertEqual(ws_k.page_setup.fitToWidth, 1, msg=f"{kind}/{ws_k.title}")
+                self.assertEqual(ws_k.page_setup.fitToHeight, expected_height, msg=f"{kind}/{ws_k.title}")
+                self.assertEqual(list(ws_k.col_breaks.brk), [], msg=f"{kind}/{ws_k.title} 仍有手动分列符")
+            wb_k.close()
+
+    def test_batch_lint_page_setup_and_multi_run_gates(self) -> None:
+        """分页/fitToPage 门禁：冲突态、缺单页宽、残留分列符、退化单段都要报错。"""
+        from openpyxl.worksheet.pagebreak import Break
+        from openpyxl.worksheet.properties import PageSetupProperties
+
+        d = self.root / "guard_page_setup"
+        _, aud, _ = self._build_clean_batch(d, categories=("land", "pond"), has_land_crop=False)
+        page_codes = {
+            "CONFLICTING_PAGE_SETUP",
+            "MISSING_FIT_TO_WIDTH",
+            "UNEXPECTED_COL_BREAKS",
+            "DETAIL_SINGLE_PRINT_RUN",
+        }
+        base = batch_lint.lint_target(d, EXAMPLE_PROFILE)
+        self.assertEqual(base["errors"], 0, msg=json.dumps(base["findings"], ensure_ascii=False))
+        self.assertFalse(page_codes & {x["code"] for x in base["findings"]})
+
+        # 1) fitToPage=True + 百分比 scale -> CONFLICTING_PAGE_SETUP（并带出 MISSING_FIT_TO_WIDTH）
+        wb = load_workbook(aud)
+        det = wb["补偿审核明细表"]
+        det.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)
+        det.page_setup.scale = 60
+        aux = wb.create_sheet("打印_辅助")
+        aux.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)
+        aux.page_setup.scale = 50
+        aux.print_area = "'打印_辅助'!$A$1:$C$3"
+        wb.save(aud)
+        wb.close()
+        items1 = batch_lint.lint_target(d, EXAMPLE_PROFILE)["findings"]
+        codes1 = {x["code"] for x in items1}
+        self.assertIn("CONFLICTING_PAGE_SETUP", codes1)
+        self.assertIn("MISSING_FIT_TO_WIDTH", codes1)
+        conflicts = [x for x in items1 if x["code"] == "CONFLICTING_PAGE_SETUP"]
+        self.assertTrue(conflicts)
+        self.assertTrue(
+            all("补偿审核明细表" in x["message"] for x in conflicts), msg="打印_ 辅助表必须跳过不参与门禁"
+        )
+
+        # 2) fitToPage=True + fitToWidth=1 + 无 scale -> 合规
+        wb = load_workbook(aud)
+        det = wb["补偿审核明细表"]
+        det.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)
+        det.page_setup.scale = None
+        det.page_setup.fitToWidth = 1
+        det.page_setup.fitToHeight = 0
+        wb.save(aud)
+        wb.close()
+        codes2 = {x["code"] for x in batch_lint.lint_target(d, EXAMPLE_PROFILE)["findings"]}
+        self.assertNotIn("CONFLICTING_PAGE_SETUP", codes2)
+        self.assertNotIn("MISSING_FIT_TO_WIDTH", codes2)
+
+        # 3) 多分区明细表残留手动分列符 -> UNEXPECTED_COL_BREAKS
+        wb = load_workbook(aud)
+        det = wb["补偿审核明细表"]
+        det.col_breaks.brk = [Break(id=21)]
+        wb.save(aud)
+        wb.close()
+        self.assertIn(
+            "UNEXPECTED_COL_BREAKS",
+            {x["code"] for x in batch_lint.lint_target(d, EXAMPLE_PROFILE)["findings"]},
+        )
+
+        # 4) 打印区域退化成单段整表 -> DETAIL_SINGLE_PRINT_RUN
+        wb = load_workbook(aud)
+        det = wb["补偿审核明细表"]
+        det.col_breaks.brk = []
+        det.print_area = "'补偿审核明细表'!$A$2:$BK$9"
+        wb.save(aud)
+        wb.close()
+        codes4 = {x["code"] for x in batch_lint.lint_target(d, EXAMPLE_PROFILE)["findings"]}
+        self.assertIn("DETAIL_SINGLE_PRINT_RUN", codes4)
+        self.assertNotIn("UNEXPECTED_COL_BREAKS", codes4)
+
+    def test_batch_lint_title_split_3_regression(self) -> None:
+        """三项（含竹果木）标题第 3 行必须单独为'及地上竹果木补偿的审核意见'。"""
+        d = self.root / "guard_title_split_3"
+        op, _, _ = self._build_clean_batch(d, categories=("land", "crop", "tree"), has_land_crop=True)
+        res = batch_lint.lint_target(d, EXAMPLE_PROFILE)
+        self.assertEqual(res["errors"], 0, msg=json.dumps(res["findings"], ensure_ascii=False))
+        doc = Document(str(op))
+        line3 = next(p for p in doc.paragraphs if p.text.strip().endswith("的审核意见"))
+        self.assertEqual(line3.text.strip(), "及地上竹果木补偿的审核意见")
+        line3.runs[0].text = "补偿的审核意见"
+        doc.save(str(op))
+        codes = {x["code"] for x in batch_lint.lint_target(d, EXAMPLE_PROFILE)["findings"]}
+        self.assertIn("BAD_TITLE_SPLIT_3", codes)
 
 
 if __name__ == "__main__":

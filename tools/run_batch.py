@@ -22,6 +22,7 @@ import build_audit_table  # noqa: E402
 import fact_audit  # noqa: E402
 import fill_checklist  # noqa: E402
 import render_opinion  # noqa: E402
+import stage_timings  # noqa: E402
 import unzip_gbk  # noqa: E402
 
 CN_ITEM_NUMS = ("", "（一）", "（二）", "（三）", "（四）", "（五）", "（六）")
@@ -54,6 +55,10 @@ def _resolve_registry(meta: dict) -> dict[str, str]:
         # Legacy meta without artifacts: no hash registration -> every existing target stays protected.
         return {}
     return registry
+
+
+def _is_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def _artifact_records(paths: dict[str, Path], stage: str) -> dict[str, dict]:
@@ -152,16 +157,23 @@ def _resolve_bases(
     profile_path: str | Path | None,
     table_spec: dict,
 ) -> list[str]:
+    """本批审核依据。
+
+    显式 `--bases` / `table_spec["bases"]` 一律原样返回（人工已定的依据不再改写）；
+    从样板或公共默认值复制时，纯坟墓/纯房屋批次按类别把土地、青苗主协议换成
+    对应类别协议（Profile 的 `opinion.protocol_basis_by_kind` 可覆盖）。
+    """
     if table_spec.get("bases"):
         return list(table_spec["bases"])
     if bases_arg:
         raw = json.loads(Path(bases_arg).read_text(encoding="utf-8-sig"))
         return [str(x).strip() for x in raw if str(x).strip()]
+    copied: list[str] | None = None
     if gold_sample_arg and Path(gold_sample_arg).is_file():
         extracted = _extract_bases_from_docx(Path(gold_sample_arg))
         if extracted:
-            return extracted
-    if profile_path:
+            copied = extracted
+    if copied is None and profile_path:
         pp = Path(profile_path).resolve()
         cfg = pp.parent / "config.json"
         if pp.parent.name == ".local" and cfg.is_file():
@@ -171,10 +183,15 @@ def _resolve_bases(
                 if gs and Path(gs).is_file():
                     extracted = _extract_bases_from_docx(Path(gs))
                     if extracted:
-                        return extracted
+                        copied = extracted
             except Exception:
                 pass
-    return list(DEFAULT_PUBLIC_BASES)
+    if copied is None:
+        copied = list(DEFAULT_PUBLIC_BASES)
+    profile = render_opinion.load_profile(profile_path) if profile_path else render_opinion.load_profile(None)
+    cats = table_spec.get("categories") or ([table_spec["kind"]] if table_spec.get("kind") else [])
+    kind = render_opinion.protocol_basis_kind(cats, table_spec.get("kind"))
+    return render_opinion.switch_protocol_basis(copied, kind, profile)
 
 
 def _detect_batch_name(source: Path, files: list[Path], profile: dict) -> str:
@@ -468,74 +485,185 @@ def _detect_summary_title(summary_xlsx: Path | None, short_prefix: str, cats: se
     return fill_checklist._default_summary_name(short_prefix, cats)
 
 
-def _auto_checklist_rows(
-    stage: str,
-    cats: set[str],
-    has_land_crop: bool,
-    hide_row39: bool,
-    scan_only_rows: set[int],
-    files: list[Path],
-) -> dict[str, dict]:
-    pdfs = [f.name for f in files if f.suffix.lower() == ".pdf"]
-    excels = [f.name for f in files if f.suffix.lower() in {".xlsx", ".xls"}]
+# Match the requested carrier and subject together. Optional or embedded attachments
+# need a reviewed source before they can receive a tick.
+_SUBJECT = {
+    "land": r"(?:征地|土地)", "crop": r"(?:基础青苗|青苗)",
+    "tree": r"(?:竹|果木|果树|林木)", "pond": "鱼塘",
+    "building": r"(?:构建物|构筑物|建筑物|房屋)", "grave": "坟墓",
+}
+_DETAIL_ROWS = {9: "land", 40: "land", 13: "tree", 46: "tree", 18: "pond",
+                53: "pond", 24: "building", 61: "building", 30: "grave", 69: "grave"}
+_REGISTER_ROWS = {10: "land", 42: "land", 14: "tree", 47: "tree", 19: "pond",
+                  55: "pond", 26: "building", 63: "building", 31: "grave", 72: "grave"}
+_AGREEMENT_ROWS = {38: "land", 39: "crop", 45: "tree", 52: "pond", 60: "building", 68: "grave"}
+_MAP_ROWS = {11, 15, 20, 34, 41, 54}
+_IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff", ".heic"}
+_PHOTO_ROWS = {32, 33, 48, 70, 71}
+# 扫描件资料行：只有扫描件载体，电子版列一律不适用（与 profile 默认 scan_only_rows 同口径）。
+_SCAN_ONLY_ROWS = frozenset(render_opinion.DEFAULT_PROFILE["checklist"]["scan_only_rows"])
+# 材料合并在“合卷 PDF”里、文件名不带行主语的行，按凭证关键词放行。
+# 这些载体常以独立图片（.jpg/.png）报送，因此扫描件匹配同时看 PDF 与图片文件名。
+_ROW_SCAN_KEYWORDS = {
+    43: r"(?:登记证|集体经济组织|集体组织|经济组织|银行账号|开户许可|集体账户)",
+    48: r"(?:照片|影像)",
+    49: r"(?:银行卡|身份证|存折|银行账号)",
+    56: r"(?:银行卡|身份证|存折|银行账号)",
+    65: r"(?:银行卡|身份证|存折|银行账号)",
+    73: r"(?:银行卡|身份证|存折|银行账号)",
+    70: r"(?:现状照片|照片)",
+    71: r"(?:管理人照片|坟墓管理人|持标记)",
+    27: r"(?:不动产权证|房产权证|房产证|产权证|权属证明)",
+    64: r"(?:不动产权证|房产权证|房产证|产权证|权属证明)",
+}
+# 第50行“关于…地块土地及地上…补偿协议书”是权属协议，不能顶第39行基础青苗协议。
+_ROW50_OWNERSHIP_RE = re.compile(r"^\s*[\d.、．\-]*\s*关于.{0,12}地块土地及地上")
 
-    def has_pdf(*kws: str) -> bool:
-        return any(any(k in n for k in kws) for n in pdfs)
 
-    def has_xls(*kws: str) -> bool:
-        return any(any(k in n for k in kws) for n in excels)
+def _is_crop_agreement_name(name: str) -> bool:
+    """第39行基础青苗协议：文件名同时写“青苗”“协议”即认。
 
+    近 5 包合卷扫描件多命名为“…基础青苗及竹果木补偿协议书”，合卷里混装竹果木
+    不能据此否决青苗协议；只有文件名不含“青苗”、且明确以竹果木为主语时才否决
+    （该情形仍走后面的类别主干判断）。
+    """
+    if _ROW50_OWNERSHIP_RE.match(name):
+        return False
+    if re.match(r"^\s*[\d.、．\-]*\s*(?:权属|产权|附表|整改)", name):
+        return False
+    return "青苗" in name and "协议" in name
+
+
+def _receipt_filename_matches(row: int, medium: str, name: str) -> bool:
+    # 汇总表只有电子版来源（下发统计表/汇总表），扫描件列不适用。
+    if row in fill_checklist.SUMMARY_ROWS:
+        return medium == "electronic" and bool(re.search(r"(?:汇总|统计)表", name)) and "明细" not in name
+    # 扫描件资料行不得被勾到电子版列。
+    if medium == "electronic" and row in _SCAN_ONLY_ROWS:
+        return False
+    if medium == "scan" and row in _ROW_SCAN_KEYWORDS:
+        return bool(re.search(_ROW_SCAN_KEYWORDS[row], name))
+    # 第39行合卷名常同时写“青苗”和“竹果木”，含青苗+协议的扫描件直接认，
+    # 不能再被后面的“竹果木”类别主干否决（近 5 包反复手改的误标点）。
+    if row == 39 and medium == "scan" and _is_crop_agreement_name(name):
+        return True
+    subject = (_DETAIL_ROWS | _REGISTER_ROWS | _AGREEMENT_ROWS).get(row)
+    # 文件名写了明确的类别主语时才校验主语：写了别类主语（如“竹果木原始登记表”对第 42 行土地）直接否决，
+    # 一个类别主语都没写（如“1.原始登记扫描件”）则不因缺主语否决，交由后面的行规则判断。
+    if subject:
+        written = [key for key, pattern in _SUBJECT.items() if re.search(pattern, name)]
+        if written and subject not in written:
+            return False
+    if row in _DETAIL_ROWS:
+        if medium == "electronic":
+            if "明细" in name:
+                return True
+            # “登记表”只对竹果木明细行放宽（源文件常命名“…征地果树、林木、竹登记表.xlsx”），
+            # 土地/鱼塘/构建物/坟墓明细行仍要求“明细”。
+            return row in {13, 46} and "登记表" in name
+        return bool(re.search(r"(?:八方|七方|八方签字|七方签字)", name))
+    if row in _REGISTER_ROWS:
+        return "原始登记" in name or "原始清点" in name
+    if row in _AGREEMENT_ROWS:
+        # 以权属/产权/附表/整改开头的权属协议或附件是另一种载体，不是征收补偿协议。
+        if re.match(r"^\s*[\d.、．\-]*\s*(?:权属|产权|附表|整改)", name):
+            return False
+        # 第50行载体“关于征地地块土地及地上竹果木补偿协议书”单列，不算第45行协议。
+        if re.match(r"^\s*[\d.、．\-]*\s*关于.{0,12}地块土地及地上", name):
+            return False
+        if "协议" not in name:
+            return False
+        if row == 38:
+            return bool(re.search(r"(?:征地|土地)(?:征收|补偿安置|补偿|安置)?协议", name))
+        if row == 39:
+            # 合卷名里的“竹果木”常出现在备注括号内，不据此否决青苗协议。
+            core = re.sub(r"[（(][^）)]*[）)]", "", name)
+            return not re.search(_SUBJECT["tree"], core)
+        return True
+    if row in _MAP_ROWS:
+        if row in {20, 54} and "鱼塘" not in name:
+            return False
+        if row == 34 and "坟墓" not in name:
+            return False
+        if row == 41:
+            # 合卷名常写“征收土地协议书、测绘拼图”，合卷内含红线图；名字含“协议”不再否决。
+            return bool(re.search(r"红线图|测量拼图|测绘拼图|土地拼图|丈量拼图", name))
+        return "协议" not in name and bool(re.search("红线图|测量拼图|测绘拼图|土地拼图", name))
+    if row in {25, 62}:
+        # 构建物测绘成果报告：文件名有“成果报告”即可，不强制带“测绘”二字。
+        return bool(re.search(r"(?:测绘)?成果报告", name))
+    return False
+
+
+def _auto_checklist_rows(stage, cats, has_land_crop, hide_row39, files, source_dir):
     visible = fill_checklist._visible_rows_for(stage, cats, has_land_crop, hide_row39)
-    tpl = load_workbook(ROOT_DIR / "templates" / "资料符合性核查表.xlsx")
+    tpl = load_workbook(ROOT_DIR / "templates" / "资料符合性核查表.xlsx", read_only=True)
     try:
-        ws = tpl["资料符合性核查表"]
-        row_names = {r: str(ws.cell(r, 3).value or "") for r in visible}
-        numbered = {
-            r for r in visible
-            if isinstance(ws.cell(r, 2).value, int) or str(ws.cell(r, 2).value or "").strip().isdigit()
-        }
+        items = [(r, str(name)) for r, (number, name) in enumerate(
+            tpl["资料符合性核查表"].iter_rows(min_row=1, min_col=2, max_col=3, values_only=True), 1
+        ) if r in visible and str(number).isdigit()]
     finally:
         tpl.close()
 
-    rows_spec: dict[str, dict] = {}
-    for r in sorted(numbered):
-        cname = row_names[r]
-        if r in {22, 28, 35, 58, 66, 74}:
-            rows_spec[str(r)] = {"electronic": "√" if has_xls("汇总", "统计") else "/"}
-            continue
-        if r in {40, 46, 53, 61, 69, 9, 13, 18, 24, 30}:
-            e_hit = has_xls("明细", "登记")
-            s_hit = has_pdf("八方", "签字")
-            entry: dict[str, str] = {"electronic": "√" if e_hit else "/"}
-            if stage in {"PAYMENT", "SETTLEMENT"} or r in {61, 69}:
-                entry["scan"] = "√" if s_hit else "/"
-            rows_spec[str(r)] = entry
-            continue
-
-        # Scan-only or document rows
-        hit = False
-        if "协议" in cname and ("青苗" in cname or "竹" in cname or "鱼塘" in cname or "土地" in cname):
-            hit = has_pdf("协议")
-        elif "八方" in cname or "签字" in cname:
-            hit = has_pdf("八方", "签字")
-        elif "原始" in cname or "测量" in cname or "清点" in cname:
-            hit = has_pdf("原始", "清点", "测量")
-        elif "红线" in cname or "拼图" in cname or "成果报告" in cname:
-            hit = has_pdf("红线", "拼图", "测绘", "成果报告", "协议")
-        elif "集体" in cname or "登记证" in cname:
-            hit = has_pdf("集体", "登记证", "开户", "协议")
-        elif "银行" in cname or "身份证" in cname:
-            hit = has_pdf("身份证", "银行", "开户", "协议")
-        elif "照片" in cname:
-            hit = has_pdf("照片")
-        elif "权属" in cname:
-            hit = has_pdf("产权", "权属", "不动产")
-
-        if r in scan_only_rows or not has_xls():
-            rows_spec[str(r)] = {"scan": "√" if hit else "/"}
+    rows, review = {}, {}
+    pdfs = [p for p in files if p.suffix.lower() == ".pdf"]
+    images = [p for p in files if p.suffix.lower() in _IMAGE_SUFFIXES]
+    documents = [p for p in files if p.suffix.lower() in {".doc", ".docx"}]
+    sheets = [p for p in files if p.suffix.lower() in {".xls", ".xlsx"}]
+    for row, label in items:
+        key = str(row)
+        rows[key], review[key] = {}, {}
+        if stage == "INITIAL":
+            # 初审：明细表行按电子表格收件，其余行只看扫描件。
+            media = ["electronic"] if row in fill_checklist.SUMMARY_ROWS | _DETAIL_ROWS.keys() else []
+            if row not in fill_checklist.SUMMARY_ROWS and row not in _DETAIL_ROWS:
+                media.append("scan")
         else:
-            rows_spec[str(r)] = {"scan": "√" if hit else "/"}
-    return rows_spec
+            # 请款/结算：只有汇总行走电子版列；“（八方签字）”这类登记明细表是签字扫描件，
+            # 电子版列不参与判断、留空，不再写 “/”。
+            media = ["electronic"] if row in fill_checklist.SUMMARY_ROWS else ["scan"]
+        for medium in media:
+            # 扫描件列同时看 PDF 与独立图片（原始登记表、集体经济组织登记证等常以
+            # .jpg 报送）；电子版列仍只认电子表格。
+            carriers = sheets if medium == "electronic" else pdfs + images
+            matches = [p for p in carriers if _receipt_filename_matches(row, medium, p.stem)]
+            rows[key][medium] = "√" if matches else "/"
+            candidates = matches or carriers
+            if not matches and medium == "scan":
+                candidates = images + pdfs + documents if row in _PHOTO_ROWS else pdfs + images + documents
+            review[key][medium] = {
+                "item": label, "status": "identified_carrier" if matches else "pending",
+                "sources": [p.relative_to(source_dir).as_posix() for p in candidates],
+            }
+    return rows, review
+
+
+def _validate_reviewed_sources(evidence: list, source_dir: Path, mark: str) -> None:
+    """Check the locator. The reviewer supplies the interpretation of the page."""
+    for loc in evidence:
+        if loc == {"scope": "batch"} and mark in {"/", "×"}:
+            continue
+        if not isinstance(loc, dict) or not isinstance(loc.get("file"), str):
+            raise ValueError("收件依据须注明本批相对文件名")
+        relative = Path(loc["file"])
+        source = (source_dir / relative).resolve()
+        if relative.is_absolute() or not source.is_relative_to(source_dir) or not source.is_file():
+            raise ValueError(f"收件依据不在本批原件中: {relative}")
+        if source.suffix.lower() == ".pdf":
+            import pymupdf
+            page = loc.get("page")
+            with pymupdf.open(source) as doc:
+                if type(page) is not int or not 1 <= page <= len(doc):
+                    raise ValueError(f"收件依据须注明有效物理页: {relative}")
+
+
+def _pending_receipts(spec):
+    review = spec.get("receipt_review")
+    if review is None:
+        return {"status": "legacy_unverified"}
+    pending = [f"{row}/{col}" for row, media in review.items() for col, item in media.items()
+               if item["status"] == "pending"]
+    return {"status": "pending" if pending else "recorded", "items": pending}
 
 
 def cmd_stage1(args: argparse.Namespace) -> int:
@@ -548,42 +676,66 @@ def cmd_stage1(args: argparse.Namespace) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     profile = render_opinion.load_profile(args.profile)
+    project_cfg = profile.get("project") or {}
+    project_full = str(project_cfg.get("full_name") or "")
+    project_short = str(project_cfg.get("short_name") or "")
     if source.is_file() and source.suffix.lower() == ".zip":
         if work_dir == source.parent:
             raise ValueError("--work directory must be separate from zip directory")
         src_dir = work_dir / "source"
         src_dir.mkdir(parents=True, exist_ok=True)
-        extracted = unzip_gbk.extract(source, src_dir)
-        for f in list(extracted):
-            if f.suffix.lower() == ".zip":
-                unzip_gbk.extract(f, f.with_suffix(""))
+        with stage_timings.stage("unpack"):
+            extracted = unzip_gbk.extract(source, src_dir)
+            for f in list(extracted):
+                if f.suffix.lower() == ".zip":
+                    unzip_gbk.extract(f, f.with_suffix(""))
     else:
         src_dir = source
 
-    all_files = sorted(
-        p for p in src_dir.rglob("*")
-        if p.is_file() and not fact_audit._is_ignored_file(p)
-    )
-    batch = args.batch.strip() if args.batch else _detect_batch_name(source, all_files, profile)
-    # 1. Pick source spreadsheets first, then judge the batch kind from their structure.
-    sum_xlsx, land_det_xlsx, tree_det_xlsx = _pick_source_spreadsheets(all_files, work_dir)
-    kind = _infer_kind(args.kind, all_files, [p for p in (sum_xlsx, land_det_xlsx, tree_det_xlsx) if p])
+    with stage_timings.stage("inspect"):
+        all_files = sorted(
+            p for p in src_dir.rglob("*")
+            if p.is_file() and not fact_audit._is_ignored_file(p)
+        )
+        batch = args.batch.strip() if args.batch else _detect_batch_name(source, all_files, profile)
+        # 显式 --batch 常写成“项目简称/全称 + 东段第一批”；先剥离重复前缀，
+        # 落盘的 spec、审核表标题与意见标题才不会与项目全称连读成“全称 + 简称”。
+        batch = render_opinion.strip_project_prefix(batch, project_full, project_short)
+        # 1. Pick source spreadsheets first, then judge the batch kind from their structure.
+        sum_xlsx, land_det_xlsx, tree_det_xlsx = _pick_source_spreadsheets(all_files, work_dir)
+        kind = _infer_kind(args.kind, all_files, [p for p in (sum_xlsx, land_det_xlsx, tree_det_xlsx) if p])
     stage = args.stage.upper()
     recalc_mode = None if args.recalc == "none" else args.recalc
 
     # 2. Deterministic fact audit
-    fact_rep = fact_audit.audit_batch(
-        src_dir,
-        standards_path=args.standards,
-        profile_path=args.profile,
-    )
-    (work_dir / "fact_audit_report.json").write_text(json.dumps(fact_rep, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    (work_dir / "fact_audit_report.md").write_text(fact_audit.format_markdown(fact_rep), encoding="utf-8")
+    with stage_timings.stage("fact"):
+        fact_rep = fact_audit.audit_batch(
+            src_dir,
+            standards_path=args.standards,
+            profile_path=args.profile,
+        )
+        (work_dir / "fact_audit_report.json").write_text(json.dumps(fact_rep, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        (work_dir / "fact_audit_report.md").write_text(fact_audit.format_markdown(fact_rep), encoding="utf-8")
 
     # 3. Extract / load table spec & build audit workbook
+    extract_started = stage_timings.begin()
     if args.table_spec:
         table_spec = render_opinion.load_json(args.table_spec)
+        # 显式 table_spec 自带 batch 时同样规范化，保证 table_spec.json /
+        # opinion_spec.json / checklist_spec.json / run_meta.json 与 overview_summary
+        # 都不带重复前缀（文件名与审核表标题仍由 short 前缀补齐一次）。
+        if table_spec.get("batch"):
+            table_spec["batch"] = render_opinion.strip_project_prefix(
+                str(table_spec["batch"]), project_full, project_short
+            )
         table_spec.setdefault("batch", batch)
+        # 显式 table_spec 常常只写 rows：用命令行/载体推断出的 kind 补齐本批类别，
+        # 否则纯坟墓/纯房屋批次会被当成土地批次（第 10 条仍引用土地、青苗主协议）。
+        spec_kind = str(table_spec.get("kind") or "").strip().lower() or str(kind or "").strip()
+        if spec_kind and not str(table_spec.get("kind") or "").strip():
+            table_spec["kind"] = spec_kind
+        if spec_kind in {"grave", "building"} and not table_spec.get("categories"):
+            table_spec["categories"] = [spec_kind]
     elif kind == "land":
         if sum_xlsx is None:
             raise FileNotFoundError(f"No submitted land summary spreadsheet found under {src_dir}")
@@ -627,12 +779,14 @@ def cmd_stage1(args: argparse.Namespace) -> int:
         return 3
 
     (work_dir / "table_spec.json").write_text(json.dumps(table_spec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    stage_timings.end("extract", extract_started)
     cats = list(table_spec.get("categories") or ([kind] if kind != "land" else ["land"]))
     all_files_text = [f.name for f in all_files] + [str(x) for x in cats] + [batch]
     cat_meta = render_opinion.resolve_category_meta(cats, profile)
     prefix, _ = build_audit_table._resolve_prefix_and_cat(table_spec, profile)
 
     audit_xlsx = out_dir / f"{prefix}{cat_meta['table_category']}审核表.xlsx"
+    build_started = stage_timings.begin()
     build_res = build_audit_table.build_audit_table(
         table_spec,
         audit_xlsx,
@@ -640,6 +794,16 @@ def cmd_stage1(args: argparse.Namespace) -> int:
         recalc=recalc_mode,
         force=args.force,
     )
+    stage_timings.end("build", build_started)
+    # build_audit_table reports its own exclusive build/recalc split; prefer it so
+    # the COM recalc is not counted once inside build and again as recalc.
+    if _is_number(build_res.get("build_seconds")):
+        stage_timings.replace_stage("build", float(build_res["build_seconds"]))
+    if recalc_mode is not None and _is_number(build_res.get("recalc_seconds")):
+        # Charge the callee-reported recalc time to the enclosing ``total`` stage
+        # as a child: the wall clock already contains it, so counting it again
+        # would make total's exclusive share overlap recalc.
+        stage_timings.record_child("recalc", float(build_res["recalc_seconds"]))
 
     # 3. Build checklist spec & generate checklist
     cat_set = {str(c).strip().lower() for c in cats}
@@ -649,22 +813,25 @@ def cmd_stage1(args: argparse.Namespace) -> int:
     )
     chk_cfg = profile.get("checklist", {})
     hide_row39 = bool(chk_cfg.get("hide_row39_when_no_land_crop", True))
-    scan_only_rows = set(chk_cfg.get("scan_only_rows", []))
     short_proj = str(profile.get("project", {}).get("short_name") or "")
     short_prefix = batch if (not short_proj or batch.startswith(short_proj)) else (short_proj + batch)
     sum_title = _detect_summary_title(sum_xlsx, short_prefix, cat_set)
 
+    rows, review = _auto_checklist_rows(stage, cat_set, has_land_crop, hide_row39, all_files, src_dir)
     checklist_spec = {
         "stage": stage,
         "categories": cats,
         "has_land_crop": has_land_crop,
         "batch": batch,
         "summary_table_name": sum_title,
-        "rows": _auto_checklist_rows(stage, cat_set, has_land_crop, hide_row39, scan_only_rows, all_files),
+        "rows": rows,
+        "receipt_review": review,
     }
     (work_dir / "checklist_spec.json").write_text(json.dumps(checklist_spec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     chk_xlsx = out_dir / "征地拆迁资料符合性核查表（改）.xlsx"
+    checklist_started = stage_timings.begin()
     fill_checklist.fill_checklist(checklist_spec, chk_xlsx, profile_path=args.profile, force=args.force)
+    stage_timings.end("checklist", checklist_started)
 
     # 4. Build opinion spec & render stage1 pending Word opinion
     audit_date = args.audit_date or date.today().isoformat()
@@ -703,7 +870,9 @@ def cmd_stage1(args: argparse.Namespace) -> int:
 
     (work_dir / "opinion_spec.json").write_text(json.dumps(opinion_spec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     op_docx = out_dir / op_name
+    render_started = stage_timings.begin()
     render_opinion.build_opinion(opinion_spec, op_docx, profile_path=args.profile, blank_findings=True, force=args.force)
+    stage_timings.end("render", render_started)
 
     meta = {
         "batch": batch,
@@ -722,7 +891,11 @@ def cmd_stage1(args: argparse.Namespace) -> int:
     }
     (work_dir / "run_meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-    lint_rep = batch_lint.lint_target(out_dir, profile_path=args.profile, stage=stage)
+    # batch_lint records its own sub-stages (lint_discover/lint_check). Wrapping the
+    # call lets stage_timings subtract those nested spans from ``lint``, so the
+    # parent reports only its own overhead and nothing is counted twice.
+    with stage_timings.stage("lint"):
+        lint_rep = batch_lint.lint_target(out_dir, profile_path=args.profile, stage=stage)
     (work_dir / "stage1_lint.json").write_text(json.dumps(lint_rep, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     summary = {
@@ -731,6 +904,7 @@ def cmd_stage1(args: argparse.Namespace) -> int:
         "kind": kind,
         "outputs": {"audit": str(audit_xlsx), "checklist": str(chk_xlsx), "opinion": str(op_docx)},
         "recalc": build_res["recalc"],
+        "checklist_receipts": _pending_receipts(checklist_spec),
         "amounts": opinion_spec.get("amounts"),
         "fact_audit": {"errors": fact_rep["errors"], "warnings": fact_rep["warnings"], "report_md": str(work_dir / "fact_audit_report.md")},
         "batch_lint": {"overall": lint_rep["overall"], "errors": lint_rep["errors"], "warnings": lint_rep["warnings"]},
@@ -776,7 +950,7 @@ def _parse_findings_markdown(md_path: Path) -> dict:
         body = re.sub(r"^(?:[-*+]\s+|\d+[.、．]\s*)", "", line).strip()
         if not body:
             continue
-        if body in {"无", "无。"}:
+        if body in {"无", "无。", "经审查，未发现合规性问题。"}:
             out["conclusion_explicit"] = True  # 明确“无” = 已审且无问题
             continue
         if section == "checklist_cross":
@@ -874,14 +1048,41 @@ def cmd_stage2(args: argparse.Namespace) -> int:
             if "bases" in fdata:
                 opinion_spec["bases"] = list(fdata["bases"])
             for rk, rv in (fdata.get("checklist_updates") or {}).items():
-                checklist_spec.setdefault("rows", {})[str(rk)] = rv
+                row = str(rk)
+                rows_now = checklist_spec.setdefault("rows", {})
+                # Updating one medium must preserve the other medium's mark.
+                previous = rows_now.get(row, {})
+                current = dict(previous)
+                if rv.get("scan") and rv["scan"] != current.get("scan"):
+                    current.pop("opinion_ref", None)
+                current.update({k: v for k, v in rv.items() if k != "reviewed_sources"})
+                rows_now[row] = current
+                for medium, record in checklist_spec.get("receipt_review", {}).get(row, {}).items():
+                    evidence = (rv.get("reviewed_sources") or {}).get(medium)
+                    if evidence:
+                        if medium not in rv or not isinstance(evidence, list):
+                            raise ValueError(f"第{row}行 {medium} 需附标记及核过的来源清单")
+                        _validate_reviewed_sources(evidence, source_dir, rv[medium])
+                        record.update(status="reviewed", sources=evidence)
+                    elif medium in rv:
+                        if rv[medium] in fill_checklist.TICKS and (
+                            rv[medium] != previous.get(medium) or record["status"] == "pending"
+                        ):
+                            raise ValueError(f"第{row}行 {medium} 由待核改为勾选须附 reviewed_sources")
+                        if rv[medium] != previous.get(medium):
+                            record.update(status="pending")
         else:
             parsed = _parse_findings_markdown(fp)
             # 空文件或只写标题、没有任何有效条目/明确“无”的 Markdown 未给出审阅结论
             explicit_findings = bool(parsed["conclusion_explicit"])
-            opinion_spec["findings"] = parsed["findings"]
+            # 人工 findings 的书写顺序即交付顺序：带上 order 让 render 不再按页码重排。
+            opinion_spec["findings"] = [
+                {"text": t, "order": i} for i, t in enumerate(parsed["findings"])
+            ]
             if parsed["amount_findings"]:
-                opinion_spec["amount_findings"] = parsed["amount_findings"]
+                opinion_spec["amount_findings"] = [
+                    {"text": t, "order": i} for i, t in enumerate(parsed["amount_findings"])
+                ]
             if parsed["other_notes"]:
                 opinion_spec["other_notes"] = parsed["other_notes"]
             if parsed["bases"]:
@@ -889,10 +1090,19 @@ def cmd_stage2(args: argparse.Namespace) -> int:
             for rk, ref_note in parsed["checklist_cross"]:
                 rows_now = checklist_spec.setdefault("rows", {})
                 row_entry = dict(rows_now.get(str(rk)) or {})
-                row_entry["scan"] = "×"
+                # 汇总行只有电子版来源，落标到电子版列；其余行落到扫描件列。
+                try:
+                    summary_row = int(rk) in fill_checklist.SUMMARY_ROWS
+                except (TypeError, ValueError):
+                    summary_row = False
+                medium = "electronic" if summary_row else "scan"
+                row_entry[medium] = "×"
                 if ref_note:
                     row_entry["opinion_ref"] = ref_note
                 rows_now[str(rk)] = row_entry
+                medium_record = checklist_spec.get("receipt_review", {}).get(str(rk), {}).get(medium)
+                if medium_record is not None:
+                    medium_record.update(status="reported_missing", sources=[ref_note])
         opinion_spec["findings_source"] = {"path": str(fp), "sha256": _sha256(fp)}
         findings_now = [x for x in (opinion_spec.get("findings") or []) if x]
         # 只有“输入里显式给出 findings 且为空”才算已审无问题；文件缺失该键、
@@ -917,13 +1127,21 @@ def cmd_stage2(args: argparse.Namespace) -> int:
 
     if args.rebuild_table and (work_dir / "table_spec.json").is_file():
         table_spec = render_opinion.load_json(work_dir / "table_spec.json")
-        build_audit_table.build_audit_table(
+        build_started = stage_timings.begin()
+        build_res = build_audit_table.build_audit_table(
             table_spec,
             cand_audit,
             profile_path=args.profile,
             recalc=recalc_mode,
             force=True,
         )
+        stage_timings.end("build", build_started)
+        # Same split as stage1: the callee's exclusive build/recalc values replace
+        # the wall clock, and recalc is charged to the enclosing total as a child.
+        if _is_number(build_res.get("build_seconds")):
+            stage_timings.replace_stage("build", float(build_res["build_seconds"]))
+        if recalc_mode is not None and _is_number(build_res.get("recalc_seconds")):
+            stage_timings.record_child("recalc", float(build_res["recalc_seconds"]))
         cached = _read_cached_workbook_amounts(cand_audit, meta["kind"])
         if cached and "amounts" in opinion_spec:
             opinion_spec["amounts"] = cached
@@ -1023,6 +1241,7 @@ def cmd_stage2(args: argparse.Namespace) -> int:
     new_meta["out_dir"] = str(out_dir)
     new_meta.pop("delivery_pending", None)
     new_meta["stage2"] = {
+        "checklist_receipts": _pending_receipts(checklist_spec),
         "finalized": finalize,
         "findings_mode": opinion_spec.get("findings_mode"),
         "findings_source": opinion_spec.get("findings_source"),
@@ -1117,6 +1336,7 @@ def cmd_stage2(args: argparse.Namespace) -> int:
         "finalized": finalize,
         "findings_mode": opinion_spec.get("findings_mode"),
         "findings_count": len(opinion_spec.get("findings") or []),
+        "checklist_receipts": _pending_receipts(checklist_spec),
         "batch_lint": {"overall": final_lint["overall"], "errors": final_lint["errors"], "warnings": final_lint["warnings"]},
     }
     print(json.dumps(summary, ensure_ascii=False, indent=2))
@@ -1153,7 +1373,14 @@ def main(argv=None) -> int:
     p2.add_argument("--force", action="store_true")
 
     args = parser.parse_args(argv)
-    return cmd_stage1(args) if args.subcmd == "stage1" else cmd_stage2(args)
+    # ``total`` is an outer stage, not a separate manual timer: nested stages are
+    # subtracted from it, so the report never counts the same seconds twice.  The
+    # flush runs *after* the block closes, so ``total`` itself is in the file.
+    try:
+        with stage_timings.stage("total"):
+            return cmd_stage1(args) if args.subcmd == "stage1" else cmd_stage2(args)
+    finally:
+        stage_timings.flush()
 
 
 if __name__ == "__main__":

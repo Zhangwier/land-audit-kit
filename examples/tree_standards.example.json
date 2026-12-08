@@ -1,0 +1,181 @@
+{
+  "note": "合成示例，仅供 tools/fact_audit.py 演示档位与密度上限的机读结构，不是任何政策依据。全部树种名、档位名与数字均为虚构的合成演示值，不含真实项目名、地名、文号或本机路径。实际使用时按本批政策原文及附表逐档录入，未录入或未匹配到档位的一律记“标准待核”，不回落本文件数值。",
+  "source_basis": "合成演示标准（虚构数值，非真实政策）",
+  "verified_on": "2026-12-04",
+  "spec_condition_contract": "spec_conditions 每项为 {dimension, unit, min?, max?, min_exclusive?, max_exclusive?}；dimension 取 crown(树冠/冠幅) / height(树高/高度) / girth(米高围/基围/胸径) / occupied_area(占地/占地面积)；unit 取 米 / 厘米 / 平方米。命中条件要求该行规格给出的量测区间整体落在该档区间内（范围端点、比较方向、度量维度、计量单位与否定词都参与判定），不能只凭起点数字子串。规格未标维度的常规写法（如“4.51米至7米”）按未标维度处理，仍可匹配；规格缺该维度量测或写的是别的维度时记“标准待核”。",
+  "density_caps": {},
+  "density_note": "不设全局兜底上限：上限随树种、规格、单位及“成片/零星”变化，逐档写在 price_tiers[].density_cap；未命中的档位一律记“标准待核”，绝不回落其他项目或地区的 100／200 口径，也不把“不检查”当“未超限”。本示例的 100/200/300/2000 等数字均为合成演示值。",
+  "fruit_keywords": [
+    "甲果",
+    "乙果",
+    "丙果",
+    "果树",
+    "果木"
+  ],
+  "misc_keywords": [
+    "甲木",
+    "乙木",
+    "杂木",
+    "用材林",
+    "林木",
+    "树苗"
+  ],
+  "bamboo_keywords": [
+    "竹",
+    "丁竹",
+    "材竹"
+  ],
+  "price_tiers": [
+    {
+      "name": "示例果木 树冠1.5米以下（合成演示值）",
+      "item_keywords": [
+        "甲果",
+        "乙果"
+      ],
+      "spec_conditions": [
+        {
+          "dimension": "crown",
+          "unit": "米",
+          "max": 1.5
+        }
+      ],
+      "unit_keywords": [
+        "棵",
+        "株"
+      ],
+      "allowed_prices": [
+        100.0
+      ],
+      "density_cap": 34,
+      "density_group": "demo_fruit_crown_34",
+      "density_group_source": "合成演示说明：示例果木按同一最小株行距折算每亩最多 34 棵（虚构数值）",
+      "density_applies": "always",
+      "spec_exclude_keywords": [
+        "树高",
+        "高度",
+        "米高围",
+        "胸径",
+        "基围"
+      ],
+      "source": "合成示例档位一（虚构数值，非真实政策）"
+    },
+    {
+      "name": "示例果木 树冠1.51—3米（合成演示值）",
+      "item_keywords": [
+        "甲果",
+        "乙果"
+      ],
+      "spec_conditions": [
+        {
+          "dimension": "crown",
+          "unit": "米",
+          "min": 1.51,
+          "max": 3
+        }
+      ],
+      "unit_keywords": [
+        "棵",
+        "株"
+      ],
+      "allowed_prices": [
+        200.0
+      ],
+      "density_cap": 34,
+      "density_group": "demo_fruit_crown_34",
+      "density_group_source": "合成演示说明：示例果木按同一最小株行距折算每亩最多 34 棵（虚构数值）",
+      "density_applies": "always",
+      "spec_exclude_keywords": [
+        "树高",
+        "高度",
+        "米高围",
+        "胸径",
+        "基围"
+      ],
+      "source": "合成示例档位二（虚构数值，非真实政策）"
+    },
+    {
+      "name": "示例多枝果木 大棵（合成演示值）",
+      "item_keywords": [
+        "丙果"
+      ],
+      "spec_keywords": [
+        "大棵"
+      ],
+      "unit_keywords": [
+        "棵",
+        "株"
+      ],
+      "allowed_prices": [
+        300.0
+      ],
+      "density_cap": 100,
+      "density_group": "demo_multi_branch_100",
+      "density_group_source": "合成演示说明：示例多枝果木成片栽种每亩最多 100 棵（虚构数值）",
+      "density_applies": "contiguous",
+      "source": "合成示例档位三（虚构数值，非真实政策）"
+    },
+    {
+      "name": "示例竹类 按簇占地2—4平方米（合成演示值）",
+      "item_keywords": [
+        "丁竹"
+      ],
+      "spec_conditions": [
+        {
+          "dimension": "occupied_area",
+          "unit": "平方米",
+          "min": 2,
+          "max": 4
+        }
+      ],
+      "unit_keywords": [
+        "簇",
+        "丛"
+      ],
+      "allowed_prices": [
+        100.0
+      ],
+      "source": "合成示例档位四（虚构数值，非真实政策）"
+    },
+    {
+      "name": "示例竹类 零星按条 米高围10厘米以下（合成演示值）",
+      "item_keywords": [
+        "丁竹"
+      ],
+      "spec_conditions": [
+        {
+          "dimension": "girth",
+          "unit": "厘米",
+          "max": 10
+        }
+      ],
+      "unit_keywords": [
+        "条"
+      ],
+      "allowed_prices": [
+        3.0
+      ],
+      "source": "合成示例档位五（虚构数值，非真实政策）"
+    },
+    {
+      "name": "示例成片林木 按亩计价（合成演示值）",
+      "item_keywords": [
+        "乙木",
+        "林木"
+      ],
+      "spec_keywords": [
+        "成片"
+      ],
+      "unit_keywords": [
+        "亩"
+      ],
+      "allowed_prices": [
+        2000.0
+      ],
+      "source": "合成示例档位六（虚构数值，非真实政策）"
+    }
+  ],
+  "pending_notes": [
+    "本文件只是结构示例：四条以上演示档位覆盖“按树冠分档／按规格分档／按簇与条分档／按亩计价”四类常见写法，单价 100／200／300／3／2000 与上限 34／100 均为合成数值。",
+    "真实政策档位（含文号、附表页码、每亩上限出处）只在本机私有 tree_standards.json 维护，不随公开库发布；未录入的树种遇到即记“标准待核”。"
+  ]
+}

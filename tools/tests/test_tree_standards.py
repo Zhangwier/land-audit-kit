@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -15,6 +16,7 @@ import unittest
 from openpyxl import Workbook
 
 TOOLS = Path(__file__).resolve().parents[1]
+ROOT = TOOLS.parent
 sys.path.insert(0, str(TOOLS))
 
 import fact_audit  # noqa: E402
@@ -352,6 +354,51 @@ class TreeStandardTests(unittest.TestCase):
         src = self._source("density_only", [("SYN-A", 1.0, "甲", "乙果", "未标规格", 24.0, 1, "棵", 24.0)])
         codes = self._codes(fact_audit.audit_batch(src, standards_path=stds))
         self.assertIn("TREE_PRICE_STANDARD_PENDING", codes)
+
+    # 13) 公开库合成示例可直接加载，并按示例档位判定；同时确认已脱敏
+    def test_public_example_standards_loads_and_matches_demo_tiers(self) -> None:
+        example = ROOT / "examples" / "tree_standards.example.json"
+        self.assertTrue(example.is_file(), msg="缺少公开合成示例 examples/tree_standards.example.json")
+        raw = example.read_text(encoding="utf-8")
+        stds = json.loads(raw)
+
+        # 结构：维度契约与“不设全局兜底”的设计必须保留
+        self.assertIn("spec_condition_contract", stds)
+        for dim in ("crown", "height", "girth", "occupied_area"):
+            self.assertIn(dim, stds["spec_condition_contract"])
+        self.assertEqual(stds["density_caps"], {})
+        self.assertGreaterEqual(len(stds["price_tiers"]), 4)
+        self.assertTrue(stds["fruit_keywords"] and stds["misc_keywords"] and stds["bamboo_keywords"])
+
+        # 脱敏：不得出现本机路径、真实项目/地名与真实政策文号
+        for pattern in (r"[A-Za-z]:[\\/]", r"茂名", r"化州", r"化北", r"茂府", r"粤桂", r"荔枝", r"龙眼"):
+            self.assertIsNone(re.search(pattern, raw), msg=f"示例含敏感内容: {pattern}")
+
+        # 可被标准加载逻辑直接读取，并按示例档位匹配合成数值
+        src = self._source("public_example", [
+            ("SYN-A", 1.0, "甲", "甲果", "树冠1.2米", 100.0, 10, "棵", 1000.0),
+            ("SYN-B", 1.0, "乙", "甲果", "树冠2米", 200.0, 10, "棵", 2000.0),
+            ("SYN-C", 1.0, "丙", "丙果", "成片栽种大棵", 300.0, 10, "棵", 3000.0),
+            ("SYN-D", 1.0, "丁", "丁竹", "占地3平方米", 100.0, 2, "簇", 200.0),
+            ("SYN-E", 1.0, "戊", "丁竹", "米高围8厘米", 3.0, 40, "条", 120.0),
+            ("SYN-F", 2.0, "己", "乙木", "成片栽种", 2000.0, 2.0, "亩", 4000.0),
+        ])
+        rep = fact_audit.audit_batch(src, standards_path=example)
+        codes = self._codes(rep)
+        self.assertNotIn("TREE_STANDARD_MISSING", codes, msg=json.dumps(rep["findings"], ensure_ascii=False))
+        self.assertNotIn("TREE_PRICE_OUT_OF_TIER", codes, msg=json.dumps(rep["findings"], ensure_ascii=False))
+        self.assertNotIn("TREE_PRICE_STANDARD_PENDING", codes, msg=json.dumps(rep["findings"], ensure_ascii=False))
+        self.assertNotIn("TREE_DENSITY_OVER_CAP", codes, msg=json.dumps(rep["findings"], ensure_ascii=False))
+        # 密度上限来自档位而非全局兜底：甲果 10 棵 ≤ 1.0 亩 × 34
+        self.assertEqual(rep["standards"]["density_caps"], {})
+        self.assertTrue(any(t["density_cap"] == 34 for t in rep["standards"]["price_tiers"]))
+
+        # 超出示例上限仍会报超限（证明上限真的生效，不是“不检查”）
+        over_src = self._source("public_example_over", [
+            ("SYN-G", 1.0, "庚", "甲果", "树冠1.2米", 100.0, 40, "棵", 4000.0),
+        ])
+        over_codes = self._codes(fact_audit.audit_batch(over_src, standards_path=example))
+        self.assertIn("TREE_DENSITY_OVER_CAP", over_codes)
 
 
 if __name__ == "__main__":

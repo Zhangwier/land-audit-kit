@@ -31,15 +31,32 @@ PAGE_RE = re.compile(r"(?:扫描件|第)\s*[Pp]?\s*(\d+)")
 OBJ_RE = re.compile(r"[A-Z]{2,}[A-Z0-9-]*\d+")
 PENDING_PAYMENT_TEXT = "（合规性审查意见待补充）"
 PENDING_INITIAL_TEXT = "（初审意见待补充）"
+# 空 findings 且已审无问题时的固定表述（用户 2026-12-02 口径：写“无。”）
+NO_ISSUE_TEXT = "无。"
 FINDINGS_MODES = {"normal", "pending", "blank", "confirmed_empty"}
-# confirmed_empty = 明示“用户已审、确认无问题”的空 findings，可定稿写“无”；
+# 第 10 条协议依据按批次类别切换：纯坟墓/纯房屋批次不应继续引用土地、青苗主协议。
+# 这些关键词只描述“土地/青苗主协议”这一协议族，不涉及任何具体项目或路径。
+LAND_PROTOCOL_KEYWORDS = (
+    "征地补偿安置协议书",
+    "地上青苗、竹、果、木征收补偿协议",
+    "地上青苗征收补偿协议",
+)
+# 依据栏按规范协议名写《坟墓迁移补偿协议书》；正文提到具体协议时按实际协议封面
+# 标题写「坟墓迁移协议书」，两处不混用（2026-12 口径，见 .local/local_format.md §4.4）。
+DEFAULT_PROTOCOL_BASIS = {
+    "grave": "《坟墓迁移补偿协议书》等。",
+    "building": "《房屋征收补偿安置协议书》《征收地上构建物补偿协议书》等。",
+}
+# confirmed_empty = 明示“用户已审、确认无问题”的空 findings，可定稿写“无。”；
 # 与 pending/blank（尚未审核）严格区分，避免把空列表无条件当成“无”。
 
-# 第二页金额行按「首行 2 字缩进 + 正文全角字宽」核算：
-# A4 版心宽 459.25 磅（595.35 - 2*68.05），金额段落设 firstLineChars=200（随字号占 2*size 磅），
-# 故 (full_width_units + 2) * size <= 458.0 磅即可在 WPS/Word 单行落入版心、不折行不越界。
-AMOUNT_LINE_WIDTH_PT = 458.0
-AMOUNT_FONT_STEPS = (16.0, 15.0, 14.5, 14.0, 13.5, 13.0, 12.5, 12.0)
+# 第二页金额行的判据是「不折行」而非「不越出版心」：Word/WPS 对中文段落允许标点与字符轻微压缩，
+# 实测 16 磅时长金额行仍为单行（x1 最多越出版心 16 磅，距纸边尚有 52 磅），肉眼不折行、不压边。
+# 故阈值取到页面右侧留 50 磅安全区，避免为了几个磅数把能排 16 磅的批次压到 14 磅，造成同批字号不一。
+AMOUNT_LINE_WIDTH_PT = 545.0
+# 只允许三号(16)与四号(14)两档：.local/local_format.md §8 金额三行「16 磅，金额较长时可降到 14 磅」，
+# 中间档（15/14.5/13.5…）不在项目口径内，落 14 磅仍放不下才继续降，属异常情形。
+AMOUNT_FONT_STEPS = (16.0, 14.0, 13.0, 12.0)
 
 DOC_TYPE_ALIASES = {
     "notice": 0,
@@ -100,8 +117,8 @@ DEFAULT_PROFILE = {
                 "title_split_mode": "two_item",
                 "title_line2_suffix": "征收土地及基础青苗补偿",
                 "title_line3": "的审核意见",
-                "cover_line2_suffix": "",
-                "cover_line3": "征收土地及基础青苗补偿",
+                "cover_line2_suffix": "征收土地",
+                "cover_line3": "及基础青苗补偿",
             },
             "land+pond": {
                 "opinion_category": "征收土地及基础青苗补偿",
@@ -109,8 +126,8 @@ DEFAULT_PROFILE = {
                 "title_split_mode": "two_item",
                 "title_line2_suffix": "征收土地及基础青苗补偿",
                 "title_line3": "的审核意见",
-                "cover_line2_suffix": "",
-                "cover_line3": "征收土地及基础青苗补偿",
+                "cover_line2_suffix": "征收土地",
+                "cover_line3": "及基础青苗补偿",
             },
             "land+crop+pond": {
                 "opinion_category": "征收土地及基础青苗补偿",
@@ -118,8 +135,8 @@ DEFAULT_PROFILE = {
                 "title_split_mode": "two_item",
                 "title_line2_suffix": "征收土地及基础青苗补偿",
                 "title_line3": "的审核意见",
-                "cover_line2_suffix": "",
-                "cover_line3": "征收土地及基础青苗补偿",
+                "cover_line2_suffix": "征收土地",
+                "cover_line3": "及基础青苗补偿",
             },
             "land+tree": {
                 "opinion_category": "征收土地及地上竹果木补偿",
@@ -127,8 +144,8 @@ DEFAULT_PROFILE = {
                 "title_split_mode": "two_item",
                 "title_line2_suffix": "征收土地及地上竹果木补偿",
                 "title_line3": "的审核意见",
-                "cover_line2_suffix": "",
-                "cover_line3": "征收土地及地上竹果木补偿",
+                "cover_line2_suffix": "征收土地",
+                "cover_line3": "及地上竹果木补偿",
             },
             "land+crop+tree": {
                 "opinion_category": "征收土地、基础青苗及地上竹果木补偿",
@@ -163,8 +180,8 @@ DEFAULT_PROFILE = {
                 "title_split_mode": "two_item",
                 "title_line2_suffix": "地上构建物补偿",
                 "title_line3": "的审核意见",
-                "cover_line2_suffix": "",
-                "cover_line3": "地上构建物补偿",
+                "cover_line2_suffix": "地上构建物补偿",
+                "cover_line3": "",
             },
             "grave": {
                 "opinion_category": "坟墓迁移补偿",
@@ -172,8 +189,8 @@ DEFAULT_PROFILE = {
                 "title_split_mode": "two_item",
                 "title_line2_suffix": "坟墓迁移补偿",
                 "title_line3": "的审核意见",
-                "cover_line2_suffix": "",
-                "cover_line3": "坟墓迁移补偿",
+                "cover_line2_suffix": "坟墓迁移补偿",
+                "cover_line3": "",
             },
         },
     },
@@ -192,7 +209,10 @@ DEFAULT_PROFILE = {
             "模糊对照无数字": r"低于此数|高于此数|少于此数|多于此数",
             "不规范结论词": r"无核减",
             "不规范错填词": r"错写|错打",
-            "不规范结尾词": r"请修正|请核实补充|请核实更正",
+            "不规范结尾词": r"请修正|请核实补充|请核实更正|请核实更新|请重新打印报送|请核实并剔除后重新报送",
+            "指代前文不具名": r"上述补偿协议|上述协议",
+            "禁用公文腔词": r"卷内|载明|所载",
+            "照抄原件扫描文件名": r"按顺序扫描|扫描合卷|整理版|修改版|最终版",
         },
         "crop_basis_keywords": ["地上青苗征收补偿协议"],
         "pond_basis_keywords": ["鱼塘补偿协议"],
@@ -243,6 +263,113 @@ def load_profile(path: str | Path | None = None) -> dict:
         return deepcopy(DEFAULT_PROFILE)
     data = load_json(path)
     return deep_merge(DEFAULT_PROFILE, data)
+
+
+# 简称后常见的通用后缀：项目简称 “XX高速” 遇到 “XX高速公路A段第一批”，
+# 只剥简称会留下 “公路A段第一批”，故把这几段通用后缀一并剥掉。
+PROJECT_PREFIX_EXTENSIONS = ("公路项目", "公路", "项目")
+
+
+def strip_project_prefix(batch: str, project_full: str = "", project_short: str = "") -> str:
+    """剥离 batch 开头重复的项目全称/项目简称，绝不返回空串。
+
+    ``--batch`` 或 ``spec["batch"]`` 常被写成“项目简称 + 东段第一批”，渲染时
+    封面/标题/委托句/费用句又会先写项目全称，连读即成“全称 + 简称”重复一次。
+    这里按长度降序循环剥离 Profile 登记的项目全称/项目简称；含【】的占位符不参与，
+    剥离后为空则保留原文本（否则封面第二行、附表名会整段缺失）。
+    """
+    text = str(batch or "").strip()
+    if not text:
+        return text
+    names: list[str] = []
+    for raw in (project_full, project_short):
+        name = str(raw or "").strip()
+        if name and "【" not in name and "】" not in name:
+            names.append(name)
+    prefixes = sorted(set(names), key=len, reverse=True)
+    if text in prefixes:
+        # 文本本身就是项目名（没有批次后缀），原样返回；
+        # 否则会按简称前缀再剥一次，把“XX高速公路项目”剥成“项目”。
+        return text
+    short_name = str(project_short or "").strip()
+    short_known = bool(short_name) and "【" not in short_name and "】" not in short_name
+    changed = True
+    while changed:
+        changed = False
+        for name in prefixes:
+            if not text.startswith(name):
+                continue
+            rest = text[len(name):].strip()
+            if not rest:
+                continue
+            if short_known and name == short_name:
+                for ext in PROJECT_PREFIX_EXTENSIONS:
+                    trimmed = rest[len(ext):].strip()
+                    if rest.startswith(ext) and trimmed:
+                        rest = trimmed
+                        break
+            if rest == text:
+                continue
+            text = rest
+            changed = True
+            break
+    return text
+
+
+def protocol_basis_map(profile: dict) -> dict[str, str]:
+    """类别 → 第 10 条协议依据文本；Profile 的 protocol_basis_by_kind 可覆盖默认值。"""
+    merged = dict(DEFAULT_PROTOCOL_BASIS)
+    override = (profile.get("opinion") or {}).get("protocol_basis_by_kind") or {}
+    if isinstance(override, dict):
+        for key, text in override.items():
+            name = str(key).strip().lower()
+            if name and str(text).strip():
+                merged[name] = str(text).strip()
+    return merged
+
+
+def protocol_basis_kind(categories, kind: str | None = None) -> str | None:
+    """纯坟墓或纯房屋（且不含 land）时返回对应类别，否则 None。
+
+    混合类别（如 land+grave）仍要写土地/青苗主协议，不能切换。
+    """
+    name = str(kind or "").strip().lower()
+    if name in {"grave", "building"}:
+        cats = {str(c).strip().lower() for c in (categories or []) if str(c).strip()}
+        if not cats or cats == {name}:
+            return name
+        return None
+    cats = {str(c).strip().lower() for c in (categories or []) if str(c).strip()}
+    if cats in ({"grave"}, {"building"}):
+        return next(iter(cats))
+    return None
+
+
+def _mentions_land_protocol(text: str) -> bool:
+    return any(keyword in text for keyword in LAND_PROTOCOL_KEYWORDS)
+
+
+def switch_protocol_basis(bases, kind: str | None, profile: dict) -> list[str]:
+    """把土地/青苗主协议条目换成该类别的协议依据，并去掉重复条目。
+
+    只替换“包含土地/青苗主协议关键词”的条目；其余法律法规与标准依据原样保留，
+    顺序不变。显式传入的非土地协议依据（如已是《坟墓迁移补偿协议书》等）不会被改写。
+    """
+    items = [re.sub(r"^\d+[.、．]\s*", "", str(b).strip()) for b in (bases or [])]
+    items = [text for text in items if text]
+    if not kind:
+        return items
+    replacement = protocol_basis_map(profile).get(kind)
+    if not replacement:
+        return items
+    out: list[str] = []
+    for text in items:
+        if _mentions_land_protocol(text):
+            text = replacement
+        if text in out:
+            continue
+        out.append(text)
+    return out
 
 
 def normalize_category_key(categories: list[str] | tuple[str, ...] | set[str]) -> str:
@@ -334,7 +461,7 @@ def _resolve_findings_mode(spec: dict) -> str:
     """Validate findings_mode and guard non-empty findings.
 
     normal            = 有实质意见
-    confirmed_empty   = 用户已审核并显式确认无问题（可写“无”）
+    confirmed_empty   = 用户已审核并显式确认无问题（可写“无。”）
     pending / blank   = 尚未审核（写“待补充”或留空，绝不写“无”）
     """
     raw_mode = spec.get("findings_mode")
@@ -382,13 +509,19 @@ def sort_findings(items: list[str | dict]) -> list[dict]:
         text = item["text"]
         if not text:
             continue
+        # 人工已定序（preserve_order 或自带 order）时不再按页码重排：
+        # 否则审核人排好的「先代签、再缺件、后金额」会被页码顺序打乱。
+        if item.get("preserve_order") or item.get("order") is not None:
+            order = int(item.get("order", idx))
+            indexed.append(((0, order, "", "", 0), item))
+            continue
         doc_type = str(item.get("doc_type", "")).strip().lower()
         bucket = DOC_TYPE_ALIASES.get(doc_type, _infer_doc_bucket(text))
         page = _extract_page(item, text)
         obj_id = _extract_object_id(item, text)
-        indexed.append((bucket, page, obj_id, idx, item))
-    indexed.sort(key=lambda t: (t[0], t[1], t[2], t[3]))
-    return [t[4] for t in indexed]
+        indexed.append(((1, bucket, page, obj_id, idx), item))
+    indexed.sort(key=lambda t: t[0])
+    return [t[1] for t in indexed]
 
 
 def _ensure_trailing_period(text: str) -> str:
@@ -579,7 +712,9 @@ def render_payment(spec: dict, template_path: Path, output_path: Path, profile: 
     project_full = spec.get("project_name") or proj["full_name"]
     project_short = spec.get("project_short") or proj["short_name"]
     client_name = spec.get("client_name") or proj["client_name"]
-    batch = spec["batch"].strip()
+    # 传入的 batch 可能带项目简称/全称前缀；先剥离，封面/标题/委托句/费用句才不会
+    # 在 project_full 之后重复一次 project_short（附表名仍由 short_prefix 补回一次）。
+    batch = strip_project_prefix(spec["batch"], project_full, project_short)
     if any(ch in project_full + client_name + batch for ch in "【】"):
         raise ValueError("Project/client/batch must be filled before rendering")
 
@@ -623,7 +758,7 @@ def render_payment(spec: dict, template_path: Path, output_path: Path, profile: 
         (33, "核减金额：", red_up, red_str),
     ):
         # 金额行必须单行落在版心内。按全角字宽＝字号、半角数字＝0.5 字号，并计入首行 2 字缩进（2*size），
-        # 依次尝试三号(16)/小三(15)/14.5/四号(14)/13.5/13/12.5/小四(12)，取能落入版心的最大字号。
+        # 先试三号(16)，放不下退四号(14)；两档都不在项目口径内的中间字号不再使用。
         full_width_units = len(label) + len(up_txt) + 3 + 0.5 * len(num_txt)
         amt_size = 12.0
         for size in AMOUNT_FONT_STEPS:
@@ -638,6 +773,19 @@ def render_payment(spec: dict, template_path: Path, output_path: Path, profile: 
         )
     if not ps[41].text.strip():
         set_runs(ps[41], [], "仿宋", 16.0)
+    # 封面落款位置：模板在「批准人（签章）：」和日期之间只有一个 2.0 倍行距空段，
+    # 用户手工调整过的第五十四批是两个（日期低约 42pt）。这里统一补成两个空段。
+    # 只能用 addnext 复制 XML：doc.paragraphs.insert 会重排索引，后面 ps[47]/ps[48] 会错位；
+    # 且必须幂等——日期段前已经有两个空段时不再插入。
+    empty_before_date = 0
+    node = ps[42]._p.getprevious()
+    while node is not None and node.tag == qn("w:p"):
+        if "".join(node.itertext()).strip():
+            break
+        empty_before_date += 1
+        node = node.getprevious()
+    if empty_before_date == 1:
+        ps[41]._p.addnext(deepcopy(ps[41]._p))
     set_runs(ps[42], [(date_str, False)], "仿宋", 16.0, align=WD_ALIGN_PARAGRAPH.RIGHT)
 
     # Salutation & Entrust sentence
@@ -667,8 +815,12 @@ def render_payment(spec: dict, template_path: Path, output_path: Path, profile: 
     has_pond = "pond" in set(cat_meta["categories"])
     crop_kws = profile["opinion"].get("crop_basis_keywords", [])
     pond_kws = profile["opinion"].get("pond_basis_keywords", ["鱼塘补偿协议"])
+    # 纯坟墓/纯房屋批次：第 10 条不能再引用土地、青苗主协议，先按类别替换，
+    # 再走既有的青苗/鱼塘过滤，保证其余第 1–9 条法律法规与标准依据原样保留。
+    basis_kind = protocol_basis_kind(cat_meta["categories"], spec.get("kind"))
+    raw_bases = switch_protocol_basis(spec.get("bases", []), basis_kind, profile)
     bases = []
-    for b in spec.get("bases", []):
+    for b in raw_bases:
         txt = re.sub(r"^\d+[.、．]\s*", "", str(b).strip())
         if not txt:
             continue
@@ -680,6 +832,8 @@ def render_payment(spec: dict, template_path: Path, output_path: Path, profile: 
             txt = re.sub(r"^[、，]+|[、，]+(?=[等。；]|$)", "", txt).strip()
             if not txt or txt in {"等。", "等", "。", "；"}:
                 continue
+        if bases and bases[-1] == txt:
+            continue  # 去重：避免连续两条重复
         bases.append(txt)
     if not bases:
         raise ValueError("PAYMENT stage requires at least one audit basis")
@@ -718,7 +872,7 @@ def render_payment(spec: dict, template_path: Path, output_path: Path, profile: 
                 align = WD_ALIGN_PARAGRAPH.LEFT if spec.get("long_id_align_left", True) and LONG_TOKEN_RE.search(line) else None
                 comp_blocks.append({"text": line, "align": align})
         else:
-            comp_blocks = [{"text": "无。"}]
+            comp_blocks = [{"text": NO_ISSUE_TEXT}]
     _replace_block(doc, "（一）合规性审查", "（二）补偿费用审核", comp_blocks)
 
     # Section 3(2): Amount audit conclusion
@@ -844,8 +998,11 @@ def render_initial(spec: dict, template_path: Path, output_path: Path, profile: 
     cats = spec["categories"]
     cat_meta = resolve_category_meta(cats, profile)
     proj = profile["project"]
+    project_full = spec.get("project_name") or proj["full_name"]
     project_short = spec.get("project_short") or proj["short_name"] or proj["full_name"]
-    batch = spec["batch"].strip()
+    # 同 render_payment：先把 batch 里重复的项目全称/简称剥掉，
+    # title_prefix 才能精确保留一次 project_short（不出现全称+简称或双简称）。
+    batch = strip_project_prefix(spec["batch"], project_full, project_short)
     date_style = profile["opinion"].get("initial_date_style", "arabic")
     date_str = spec.get("date_text") or format_date(spec.get("audit_date"), date_style)
     cover_style = profile["opinion"].get("cover_date_style")
@@ -874,7 +1031,7 @@ def render_initial(spec: dict, template_path: Path, output_path: Path, profile: 
         if ordered:
             lines = [f"{k}.{_ensure_trailing_period(it['text'])}" for k, it in enumerate(ordered, 1)]
         else:
-            lines = ["无。"]
+            lines = [NO_ISSUE_TEXT]
 
     proto = deepcopy(doc.paragraphs[1]._p)
     last_date_idx = len(doc.paragraphs) - 1
@@ -958,7 +1115,7 @@ def main(argv=None):
     parser.add_argument(
         "--blank-findings",
         action="store_true",
-        help="Render opinion with pending placeholder (or spec findings_mode='blank') instead of writing '无'",
+        help="Render opinion with pending placeholder (or spec findings_mode='blank') instead of the '无' conclusion",
     )
     args = parser.parse_args(argv)
     spec = load_json(args.input)

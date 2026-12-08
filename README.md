@@ -20,7 +20,9 @@
 | 单 AI / 多 Agent 交接 | [workflow.md](workflow.md) |
 | 母版用途与扩行 | [模板清单](templates/template_manifest.json) |
 | 小工具及依赖 | [工具说明](docs/tools.md) |
+| 指定批次连续自动审核 | [自动化入口](docs/automation.md) |
 | 项目 Profile 契约与示例 | [Schema](contracts/project_profile.schema.json) / [示例](examples/project_profile.example.json) |
+| 竹果木档位与密度上限示例 | [tree_standards 示例](examples/tree_standards.example.json) |
 | 防止重复失误 | [复核经验](docs/lessons.md) |
 | 已验证范围与局限 | [验证说明](docs/validation.md) |
 

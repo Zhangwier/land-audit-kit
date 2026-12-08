@@ -26,6 +26,12 @@ import pymupdf
 from PIL import Image, ImageChops, ImageStat
 from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter
+try:  # openpyxl >= 3.1：数组公式单元格的 value 是 ArrayFormula 对象而非 str
+    from openpyxl.worksheet.formula import ArrayFormula
+except ImportError:  # pragma: no cover - 老版本 openpyxl 没有该类
+    ArrayFormula = ()  # type: ignore[assignment]
+
+import stage_timings  # noqa: E402
 
 SCHEMA_VERSION = 1
 FIELD_PATTERNS = {
@@ -208,9 +214,14 @@ def load_sheets(path):
                     raise ValueError("Spreadsheet cell limit exceeded")
                 for row in ws:
                     for c in row:
-                        if c.value is not None:
-                            formula = c.value if c.data_type == "f" else None
-                            cells[(c.row, c.column)] = {"value": clean(cached[ws.title][c.coordinate].value if formula else c.value), "formula": formula, "format": c.number_format}
+                        raw_value = c.value
+                        if isinstance(raw_value, ArrayFormula):
+                            # 数组公式对象不能 JSON 序列化；取公式文本再 clean()，
+                            # 否则整本预检因读取异常落成 incomplete。
+                            raw_value = getattr(raw_value, "text", None)
+                        if raw_value is not None:
+                            formula = raw_value if c.data_type == "f" else None
+                            cells[(c.row, c.column)] = {"value": clean(cached[ws.title][c.coordinate].value if formula else raw_value), "formula": formula, "format": c.number_format}
                 sheets.append({"name": ws.title, "rows": ws.max_row, "cols": ws.max_column,
                     "state": ws.sheet_state, "cells": cells,
                     "hidden_rows": sorted(r for r, d in ws.row_dimensions.items() if d.hidden),
@@ -551,6 +562,24 @@ def ocr_text(path, timeout, command="img2excel"):
         return {"status": "failed", "text": ""}
 
 
+MAX_RENDER_PIXELS = 25_000_000
+
+
+def effective_render_dpi(width_pt: float, height_pt: float, dpi: int) -> tuple[int, bool]:
+    """按页面物理尺寸与像素上限折算实际渲染 DPI。
+
+    大幅面图件（A0/A1、长图、全景扫描）按 144dpi 会超过 25MP，以前直接抛错
+    中断整批预检。这里按比例下调该页 DPI 到上限以内，并回报是否降档。
+    """
+    if width_pt <= 0 or height_pt <= 0:
+        return dpi, False
+    if width_pt * height_pt * (dpi / 72) ** 2 <= MAX_RENDER_PIXELS:
+        return dpi, False
+    scale = math.sqrt(MAX_RENDER_PIXELS / (width_pt * height_pt))
+    effective = max(1, min(int(math.floor(72 * scale)), dpi))
+    return effective, effective != dpi
+
+
 def inspect_pdfs(paths, source_root, output, dpi, blank_ratio, ocr=False, ocr_timeout=45, ocr_total_timeout=300):
     documents, all_pages, seen, identifiers = [], [], [], []
     ocr_started = time.monotonic()
@@ -562,8 +591,7 @@ def inspect_pdfs(paths, source_root, output, dpi, blank_ratio, ocr=False, ocr_ti
             pages = []
             for n, page in enumerate(doc, 1):
                 page_id = f"doc-{doc_index:03d}-p-{n:04d}"
-                if page.rect.width * page.rect.height * (dpi / 72)**2 > 25_000_000:
-                    raise ValueError("PDF render exceeds 25 million pixels")
+                page_dpi, dpi_clamped = effective_render_dpi(page.rect.width, page.rect.height, dpi)
                 pix = page.get_pixmap(dpi=72, colorspace=pymupdf.csGRAY, alpha=False)
                 facts, thumbnail = image_facts(pix)
                 text = page.get_text()
@@ -574,13 +602,14 @@ def inspect_pdfs(paths, source_root, output, dpi, blank_ratio, ocr=False, ocr_ti
                     duplicate = {"page_id": prior["page_id"], "file": prior["file"], "physical_page": prior["physical_page"],
                         "scope": "within_document" if prior["file"] == relative else "cross_document", "method": method}
                 row = {"page_id": page_id, "file": relative, "physical_page": n, "width_pt": page.rect.width, "height_pt": page.rect.height,
-                    **facts, "blank_candidate": blank, "duplicate": duplicate, "render": None, "text_layer": bool(text.strip()), "ocr_status": "not_requested"}
+                    **facts, "blank_candidate": blank, "duplicate": duplicate, "render": None, "text_layer": bool(text.strip()), "ocr_status": "not_requested",
+                    "effective_dpi": page_dpi, "dpi_clamped": dpi_clamped}
                 # Suppress only exact cross-document repeats. Retain all within-document
                 # repeats and near matches so stamps/handwriting remain reviewable.
                 suppress = duplicate and duplicate["scope"] == "cross_document" and method == "exact_pixels"
                 if not blank and not suppress:
                     destination = output / "pages" / f"{page_id}.png"
-                    page.get_pixmap(dpi=dpi, colorspace=pymupdf.csRGB, alpha=False).save(destination)
+                    page.get_pixmap(dpi=page_dpi, colorspace=pymupdf.csRGB, alpha=False).save(destination)
                     row["render"] = destination.relative_to(output).as_posix()
                 if not blank:
                     seen.append({**facts, "thumbnail": thumbnail, "page_id": page_id, "file": relative, "physical_page": n})
@@ -659,11 +688,14 @@ def run(source, output, work_dir=None, *, dpi=144, blank_ratio=0.001, ocr=False,
     files = sorted(p for p in root.rglob("*") if p.is_file())
     if any(p.is_symlink() or not p.resolve().is_relative_to(root) for p in files):
         raise ValueError("Input symlinks escaping the batch are refused")
+    inventory_started = stage_timings.begin()
     inventory = [{"file": p.relative_to(root).as_posix(), "bytes": p.stat().st_size, "sha256": digest(p)} for p in files]
+    stage_timings.end("inventory", inventory_started)
     output.mkdir(parents=True)
     (output / "pages").mkdir()
     excel, errors = [], []
     pdf_paths = []
+    excel_started = stage_timings.begin()
     for path in files:
         relative = path.relative_to(root).as_posix()
         if path.suffix.lower() in (".xlsx", ".xls", ".xlsm"):
@@ -673,8 +705,10 @@ def run(source, output, work_dir=None, *, dpi=144, blank_ratio=0.001, ocr=False,
                 errors.append({"file": relative, "stage": "excel", "error_type": type(exc).__name__, "message": str(exc)})
         elif path.suffix.lower() == ".pdf":
             pdf_paths.append(path)
+    stage_timings.end("inspect_excel", excel_started)
     # Isolate unreadable PDFs so one bad carrier does not hide the remaining batch.
     readable = []
+    pdf_gate_started = stage_timings.begin()
     for path in pdf_paths:
         try:
             with pymupdf.open(path) as doc:
@@ -683,8 +717,13 @@ def run(source, output, work_dir=None, *, dpi=144, blank_ratio=0.001, ocr=False,
             readable.append(path)
         except Exception as exc:
             errors.append({"file": path.relative_to(root).as_posix(), "stage": "pdf", "error_type": type(exc).__name__})
+    stage_timings.end("pdf_gate", pdf_gate_started)
+    pdf_started = stage_timings.begin()
     documents, pages, identifiers = inspect_pdfs(readable, root, output, dpi, blank_ratio, ocr, ocr_timeout, ocr_total_timeout)
+    stage_timings.end("inspect_pdf", pdf_started)
+    changed_started = stage_timings.begin()
     changed = [entry["file"] for path, entry in zip(files, inventory) if digest(path) != entry["sha256"]]
+    stage_timings.end("integrity", changed_started)
     if zip_hash and digest(source) != zip_hash:
         changed.append(source.name)
     if changed:
@@ -725,6 +764,8 @@ def main():
     except (OSError, ValueError, zipfile.BadZipFile, pymupdf.FileDataError) as exc:
         print(f"Preflight failed: {exc}")
         return 1
+    finally:
+        stage_timings.flush()
 
 
 if __name__ == "__main__":

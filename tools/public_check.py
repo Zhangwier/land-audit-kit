@@ -12,7 +12,7 @@ PATTERNS={
     'home_path':re.compile(r'/(?:'+'Users|home'+r')/[^/\s]+/'),
     'credential_assignment':re.compile(r'(?:sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,})'),
 }
-ROOT_FILES={'README.md','AI_START.md','AI_README.md','AGENTS.md','workflow.md','requirements.txt','LICENSE-CODE','LICENSE-CONTENT','.gitignore','.gitattributes'}
+ROOT_FILES={'README.md','AI_START.md','AI_README.md','AGENTS.md','workflow.md','requirements.txt','LICENSE-CODE','LICENSE-CONTENT','.gitignore','.gitattributes','pytest.ini'}
 ROOT_DIRS={'rules','catalog','roles','templates','tools','docs','adapters','examples','contracts'}
 SUFFIXES={'.md','.py','.json','.csv','.txt','.xlsx','.docx'}
 RELEASE_FILES={'README.md','AI_START.md','AI_README.md','AGENTS.md','workflow.md',

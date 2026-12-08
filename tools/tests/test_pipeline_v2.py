@@ -318,6 +318,52 @@ class PipelineV2Tests(unittest.TestCase):
         self.assertIn(attach_p.name, cross_errs[0]["location"])
         self.assertNotIn("果树林木竹登记明细表.xlsx", cross_errs[0]["location"])
 
+    def test_checklist_named_carrier_does_not_prove_embedded_attachments(self) -> None:
+        paths = [self.root / n for n in ("土地补偿协议书.pdf", "混合卷.pdf", "地块甲.jpg",
+                                         "竹果木八方扫描件.pdf", "土地登记明细表.xlsx")]
+        rows, review = run_batch._auto_checklist_rows(
+            "PAYMENT", {"land", "crop", "tree"}, True, True, paths, self.root)
+        self.assertEqual(rows["38"]["scan"], "√")
+        self.assertEqual(review["38"]["scan"]["sources"], ["土地补偿协议书.pdf"])
+        for row in ("39", "41", "43", "45", "48", "49", "50"):
+            self.assertEqual(rows[row]["scan"], "/")
+            self.assertEqual(review[row]["scan"]["status"], "pending")
+        self.assertIn("地块甲.jpg", review["48"]["scan"]["sources"])
+        # 请款阶段：登记明细表行是签字扫描件，电子版列不参与判断（不写 “/”，直接留空）。
+        self.assertEqual(rows["40"], {"scan": "/"})
+        self.assertEqual(rows["46"], {"scan": "√"})
+        for row, entry in rows.items():
+            if int(row) in run_batch.fill_checklist.SUMMARY_ROWS:
+                continue
+            self.assertNotEqual(entry.get("electronic"), "/", msg=f"row {row}")
+
+    def test_template_row_requires_cached_zero_and_no_independent_input(self) -> None:
+        wf, wv = Workbook(), Workbook()
+        f, v = wf.active, wv.active
+        f["C9"], v["C9"], f["M9"] = "=SUM(D9:I9)", 0, 123
+        self.assertTrue(build_audit_table._only_template_formulas(f, v, 9))
+        for col, val in [("H", 0.1), ("AD", "争议待核"), ("AA", 1), ("K", 0)]:
+            f[f"{col}9"] = val
+            self.assertFalse(build_audit_table._only_template_formulas(f, v, 9))
+            f[f"{col}9"] = None
+        v["C9"] = None
+        self.assertFalse(build_audit_table._only_template_formulas(f, v, 9))
+        v["C9"], f["C9"] = 0, "=SUM(D8:I8)"
+        self.assertFalse(build_audit_table._only_template_formulas(f, v, 9))
+        wf.close()
+        wv.close()
+
+    def test_reviewed_receipt_checks_pdf_page_and_source_boundary(self) -> None:
+        import pymupdf
+        with pymupdf.open() as doc:
+            doc.new_page()
+            doc.save(self.root / "材料.pdf")
+        run_batch._validate_reviewed_sources([{"file": "材料.pdf", "page": 1}], self.root, "√")
+        for loc in ({"file": "材料.pdf", "page": 2}, {"file": "材料.pdf"},
+                    {"scope": "batch"}, {"file": "../其他.png"}):
+            with self.assertRaises(ValueError):
+                run_batch._validate_reviewed_sources([loc], self.root, "√")
+
     def test_run_batch_stage1_and_stage2_end_to_end(self) -> None:
         src = self.root / "东段第一批请款资料"
         src.mkdir()
@@ -385,6 +431,119 @@ class PipelineV2Tests(unittest.TestCase):
         wb_chk.close()
         lint_res = batch_lint.lint_target(out, EXAMPLE_PROFILE)
         self.assertEqual(lint_res["errors"], 0, msg=json.dumps(lint_res["findings"], ensure_ascii=False))
+
+        import pymupdf
+        with pymupdf.open() as doc:
+            doc.new_page()
+            doc.save(src / "附件合卷.pdf")
+        receipt_json = self.root / "receipts.json"
+        receipt_input = {"findings": [], "checklist_updates": {"39": {"scan": "√"}}}
+        receipt_argv = [
+            "stage2", "--work", str(work), "--out", str(out), "--findings", str(receipt_json),
+            "--profile", str(EXAMPLE_PROFILE), "--recalc", "none", "--force",
+        ]
+        receipt_json.write_text(json.dumps(receipt_input), encoding="utf-8")
+        checklist_path = out / "征地拆迁资料符合性核查表（改）.xlsx"
+        before = checklist_path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "reviewed_sources"):
+            run_batch.main(receipt_argv)
+        self.assertEqual(checklist_path.read_bytes(), before)
+
+        receipt_input["checklist_updates"]["39"]["reviewed_sources"] = {
+            "scan": [{"file": "附件合卷.pdf", "page": 1}],
+        }
+        # Keep the already-linked row 38 opinion while confirming the crop attachment.
+        receipt_input["findings"] = ["征地补偿安置协议书（扫描件P2）缺少权利人签名，请补充完善。"]
+        receipt_json.write_text(json.dumps(receipt_input), encoding="utf-8")
+        self.assertEqual(run_batch.main(receipt_argv), 0)
+        with checklist_path.open("rb") as stream:
+            wb_chk = load_workbook(stream, read_only=True)
+            self.assertEqual(wb_chk["资料符合性核查表"]["E39"].value, "√")
+            wb_chk.close()
+        receipts = json.loads((work / "run_meta.json").read_text(encoding="utf-8"))["stage2"]["checklist_receipts"]
+        self.assertNotIn("39/scan", receipts["items"])
+
+
+    def test_run_batch_switches_grave_basis_and_page_setup(self) -> None:
+        """纯坟墓批次：第 10 条换成坟墓协议，工作簿走 fitToPage 单页宽。"""
+        src = self.root / "东段第九批坟墓请款资料"
+        src.mkdir()
+        wb = Workbook()
+        ws = wb.active
+        ws["A1"] = "示例高速东段第九批坟墓迁移补偿汇总表"
+        ws["A3"] = "村（居）委会：示例村委会"
+        ws["A4"], ws["B4"], ws["C4"] = "墓号", "户主", "墓穴规格"
+        ws["D4"], ws["E4"], ws["F4"] = "穴数", "标准（元/穴）", "金额（元）"
+        ws["A5"], ws["B5"], ws["C5"] = "M01", "示例户", "单穴"
+        ws["D5"], ws["E5"], ws["F5"] = 1, 2000.0, 2000.0
+        wb.save(src / "示例高速东段第九批坟墓迁移补偿汇总表.xlsx")
+        wb.close()
+
+        # 显式 table_spec 只写 rows（不含 kind）：本批类别必须从载体/命令行补齐，
+        # 否则纯坟墓批次会被当成土地批次，第 10 条继续引用土地、青苗主协议。
+        spec_p = self.root / "table_spec.json"
+        spec_p.write_text(
+            json.dumps(
+                {
+                    "batch": "东段第九批",
+                    "village": "",
+                    "rows": [
+                        {
+                            "grave_id": "M01",
+                            "land_id": "SYN901",
+                            "name": "示例户",
+                            "village": "示例村",
+                            "place": "山坡",
+                            "grave_type": "单穴",
+                            "qty": 1,
+                            "std": 2000.0,
+                            "amt": 2000.0,
+                        }
+                    ],
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        work = self.root / "work"
+        out = self.root / "out"
+        rc = run_batch.main([
+            "stage1",
+            "--source", str(src),
+            "--out", str(out),
+            "--work", str(work),
+            "--profile", str(EXAMPLE_PROFILE),
+            "--recalc", "none",
+            "--table-spec", str(spec_p),
+        ])
+        self.assertEqual(rc, 0)
+        meta = json.loads((work / "run_meta.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta.get("kind"), "grave")
+
+        op_docx = next(out.glob("*的审核意见.docx"))
+        paras = [p.text for p in Document(str(op_docx)).paragraphs]
+        i1 = next(i for i, t in enumerate(paras) if t.strip().startswith("二、审核依据"))
+        i2 = next(i for i, t in enumerate(paras) if i > i1 and t.strip().startswith("三、审核意见"))
+        bases = [t for t in paras[i1 + 1: i2] if t.strip()]
+        self.assertTrue(any("《坟墓迁移补偿协议书》等。" in t for t in bases), msg=bases)
+        self.assertFalse(
+            any("征地补偿安置协议书" in t or "青苗征收补偿协议" in t for t in bases), msg=bases
+        )
+
+        aud = next(out.glob("*审核表.xlsx"))
+        wb_a = load_workbook(aud)
+        for name in wb_a.sheetnames:
+            ws_a = wb_a[name]
+            if ws_a.sheet_state != "visible" or name.startswith("打印_"):
+                continue
+            self.assertTrue(ws_a.sheet_properties.pageSetUpPr.fitToPage, msg=f"{name} 应 fitToPage=True")
+            self.assertIsNone(ws_a.page_setup.scale, msg=f"{name} 不应残留百分比 scale")
+            self.assertEqual(ws_a.page_setup.fitToWidth, 1, msg=f"{name} 应单页宽")
+            self.assertEqual(list(ws_a.col_breaks.brk), [], msg=f"{name} 不应残留手动分列符")
+        wb_a.close()
 
 
 if __name__ == "__main__":

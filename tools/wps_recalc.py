@@ -17,11 +17,31 @@ TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-from office_export import private_instance  # noqa: E402
+from office_export import (  # noqa: E402
+    gen_py_cache_dir,
+    is_gen_py_cache_error,
+    private_instance,
+)
 from print_layout import sha  # noqa: E402
+import stage_timings  # noqa: E402
 
 EXCEL_ERRORS = {"#REF!", "#VALUE!", "#NAME?", "#N/A", "#DIV/0!", "#NUM!", "#NULL!"}
 PROGID = {"wps": "KET.Application", "excel": "Excel.Application"}
+
+
+def _private_instance(engine: str):
+    """启动私有实例；gen_py 绑定缓存损坏时给出具体缓存路径与处置建议。"""
+    try:
+        return private_instance(PROGID[engine])
+    except Exception as exc:
+        if is_gen_py_cache_error(exc):
+            cache = gen_py_cache_dir()
+            raise RuntimeError(
+                f"无法启动 {engine} 实例：{exc}；win32com 的 gen_py 绑定缓存疑似损坏，"
+                f"缓存目录 {cache if cache else '（未定位到）'} 可整体删除后重试"
+                "（工具已尝试自动清理并重试一次）"
+            ) from exc
+        raise
 
 
 def _cell_text(value) -> str:
@@ -132,8 +152,9 @@ def recalc(source: Path, output: Path, pdf_dir: Path, engine: str = "wps") -> di
     version = pid = None
     orientations: dict[str, int] = {}
     pdfs: dict[str, Path] = {}
+    office_started = stage_timings.begin()
     try:
-        app, pid = private_instance(PROGID[engine])
+        app, pid = _private_instance(engine)
         app.Visible = False
         app.DisplayAlerts = False
         try:
@@ -141,9 +162,12 @@ def recalc(source: Path, output: Path, pdf_dir: Path, engine: str = "wps") -> di
         except Exception:
             pass
         version = str(getattr(app, "Version", "")) or None
+        stage_timings.end("office_start", office_started)
         book = app.Workbooks.Open(str(output), 0, False)
+        recalc_started = stage_timings.begin()
         app.CalculateFull()
         book.Save()
+        stage_timings.end("recalc", recalc_started)
         for ws in book.Worksheets:
             try:
                 orientations[str(ws.Name)] = int(ws.PageSetup.Orientation)
@@ -153,12 +177,14 @@ def recalc(source: Path, output: Path, pdf_dir: Path, engine: str = "wps") -> di
         book = None
 
         book = app.Workbooks.Open(str(output), 0, True)
+        export_started = stage_timings.begin()
         for index, ws in enumerate(book.Worksheets, 1):
             name = str(ws.Name)
             pdf = pdf_dir / f"{index:02d}-{name}.pdf"
             ws.Select(True)
             ws.ExportAsFixedFormat(0, str(pdf))
             pdfs[name] = pdf
+        stage_timings.end("export", export_started)
         book.Close(False)
         book = None
     finally:
@@ -260,8 +286,9 @@ def export_pdf_only(source: Path, pdf_dir: Path, engine: str = "wps") -> dict:
     version = pid = None
     orientations: dict[str, int] = {}
     pdfs: dict[str, Path] = {}
+    office_started = stage_timings.begin()
     try:
-        app, pid = private_instance(PROGID[engine])
+        app, pid = _private_instance(engine)
         app.Visible = False
         app.DisplayAlerts = False
         try:
@@ -269,7 +296,9 @@ def export_pdf_only(source: Path, pdf_dir: Path, engine: str = "wps") -> dict:
         except Exception:
             pass
         version = str(getattr(app, "Version", "")) or None
+        stage_timings.end("office_start", office_started)
         book = app.Workbooks.Open(str(source), 0, True)  # read-only
+        export_started = stage_timings.begin()
         for index, ws in enumerate(book.Worksheets, 1):
             name = str(ws.Name)
             try:
@@ -280,6 +309,7 @@ def export_pdf_only(source: Path, pdf_dir: Path, engine: str = "wps") -> dict:
             ws.Select(True)
             ws.ExportAsFixedFormat(0, str(pdf))
             pdfs[name] = pdf
+        stage_timings.end("export", export_started)
         book.Close(False)
         book = None
     finally:
@@ -429,6 +459,7 @@ def main(argv=None) -> int:
         "formulas_without_cache_in_blank_rows_total": report["formulas_without_cache_in_blank_rows_total"],
         "value_drift": len(report["value_drift"]),
     }
+    stage_timings.flush()
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0 if report["error_cells_total"] == 0 and report["formulas_without_cache_total"] == 0 else 2
 

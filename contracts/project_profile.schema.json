@@ -59,7 +59,7 @@
               "title_line2_suffix": {"type": "string"},
               "title_line3": {"type": "string", "minLength": 1},
               "cover_line2_suffix": {"type": "string"},
-              "cover_line3": {"type": "string", "minLength": 1}
+              "cover_line3": {"type": "string"}
             }
           }
         }

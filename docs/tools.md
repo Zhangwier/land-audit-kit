@@ -25,6 +25,7 @@ Python 3.11+。`python -m pip install -r requirements.txt` 安装工具依赖。
 
 - **一键阶段一预制停靠**：`python tools/run_batch.py stage1 --source <源目录或zip> --out <成果输出目录> --work <工作底稿目录> [--batch 批次名] [--kind auto|land|building|grave] [--stage PAYMENT|INITIAL] [--profile 项目配置.json] [--standards 标准.json] [--table-spec 审核表配置.json] [--recalc wps|excel|none] [--audit-date YYYY-MM-DD] [--force]`
   - 一次串联：只读解包 → `fact_audit.py` 出核查底稿 → 土地自动抽表并用 `build_audit_table.py` 建表重算 → `fill_checklist.py` 按实收载体生成符合性表（缺载体暂填 `/` 不标 `×`）→ `render_opinion.py --blank-findings` 生成待补充意见 Word → 落盘可复用 `table_spec.json`、`opinion_spec.json`、`checklist_spec.json` → 跑 `batch_lint.py` 至 0 ERROR 停靠。
+  - **第 10 条依据按批次类别切换**：未显式给 `--bases` 且 `table_spec` 无 `bases` 时，从样板或公共默认值复制的依据若本批为纯坟墓（`kind`/`categories` 只有 `grave`）或纯房屋、构建物（只有 `building`），自动把含土地/青苗主协议关键词（`征地补偿安置协议书`、`地上青苗、竹、果、木征收补偿协议`、`地上青苗征收补偿协议`）的条目换成 `《坟墓迁移补偿协议书》等。` 或 `《房屋征收补偿安置协议书》《征收地上构建物补偿协议书》等。`；混合批次（如 `land+grave`）与显式给出的依据一律不改写，其余第 1–9 条依据原样保留。映射可用 Profile 的 `opinion.protocol_basis_by_kind` 覆盖。显式 `--table-spec` 只写 `rows` 时，用 `--kind` 或载体推断的类别补齐 `kind`/`categories`，避免纯坟墓批次被当成土地批次继续引用土地协议。
 
 - **一键阶段二定稿发布**：`python tools/run_batch.py stage2 --work <工作底稿目录> --out <成果输出目录> [--findings 意见.md或.json] [--profile 项目配置.json] [--rebuild-table --recalc wps|excel] [--force]`
   - 读回底稿 JSON 并写入人工/大模型确认的正式意见、费用核减原因与核查表 `×` 联动，重新生成 Word 意见与核查表（可选按更新后 `table_spec.json` 重建审核表并重算同步金额），再跑 `batch_lint.py` 验收（退出码 0 表示 0 ERROR）。
@@ -63,7 +64,7 @@ Python 3.11+。`python -m pip install -r requirements.txt` 安装工具依赖。
 - `python tools/build_audit_table.py --input 审核表配置.json --output 新审核表.xlsx [--profile 项目配置.json] [--recalc wps|excel] [--force]`：按 `land` / `building` / `grave` 从对应空白母版确定性生成补偿审核表，自动写入单页眉并把有页眉工作表的 `print_area` 起点对齐至第 2 行避免双标题，显式写入金额 `0.00` / 面积 `0.0000` 数字格式并放宽列宽，正确处理单行（`n=1`）及多行插删行后的合计/`SUMIFS` 范围、待核空值守卫与公式行锚点。另支持 `python tools/build_audit_table.py --extract-land-summary 汇总表.xlsx --out-spec 审核表配置.json` 从已有标准土地汇总表反抽规范配置。
 - `python tools/render_opinion.py --input 意见配置.json --output 新意见.docx [--profile 项目配置.json] [--blank-findings] [--force]`：按阶段（INITIAL / PAYMENT）从空白母版渲染 Word 意见；自动保留金额与受托句下划线及 `w:rFonts eastAsia`、右对齐日期、分项合计校验、无青苗过滤相关依据、抑制清单过滤、按符合性表顺序与页码分组排序并连续重编；默认开启段落防拆页保护（`keep_together`，附表段配 `keep_with_next`），当存在非零核增减但未提供 `amount_findings` 时返回提示提醒同步补写`（二）补偿费用审核`原因。支持 `--blank-findings`（或 spec 中 `findings_mode: "pending"|"blank"` 及 `pending_placeholder`）用于两阶段预制停靠：跳过固定条款注入，将合规性审查/初审正文输出为`（合规性审查意见待补充）`/`（初审意见待补充）`或空白段落而非“无”，并与非空 `findings` 互斥校验。
 - `python tools/fill_checklist.py --input 核查配置.json --output 征地拆迁资料符合性核查表（改）.xlsx [--profile 项目配置.json] [--strict] [--force]`：按阶段与显式类别隐藏无关行、无土地青苗时隐藏第 39 行、重新锚定 A 列阶段合并单元格、清除隐藏行旧批占位，并按 `clear_template_notes`（默认开启）清空 F 列模板说明备注；按 `direct_print` 直接保留主表打印，校验扫描类行不得只勾电子版及可见编号行不得全空（发出警告）；传 `--strict` 时标 `×` 缺少 `opinion_ref` 或可见编号行留空即报错。
-- `python tools/batch_lint.py <批次目录或总目录> [--profile 项目配置.json] [--stage auto|PAYMENT|INITIAL] [--json 报告.json]`：零配置批量交付体检器，无需手写逐批坐标 JSON 即可自动核对文件完备性、串批与残留占位、两项`及`/三项`、`连词与标题折行、禁用词与抑制清单、金额大写及基本情况分项合计闭合、非零核减未写原因（`FEE_DELTA_MISSING_REASON`）、下划线与 `eastAsia` 字体、附表与审核表页眉一致、核查表阶段/第39/48行/可见行留空（`CHECKLIST_BLANK_ITEM_ROW`）/`×` 与意见条号及对象交叉核验（`CHECKLIST_OPINION_REF_INVALID`、`CHECKLIST_OPINION_REF_MISMATCH`）、审核表错值/页眉与第1行双标题（`DOUBLE_TITLE`、`MISSING_HEADER`）/数字格式（`MONEY_NUMBER_FORMAT`）/打印区域（含逗号多区）/辅助列隐藏/空行残留数，以及意见位数标签/多余引号（`OPINION_STYLE_DIGIT_COUNT_TAG`、`OPINION_STYLE_QUOTED_VALUE`）与标点编号。当合规性审查/初审正文为空或`待补充`占位且无编号意见时触发 `WARN: BLANK_COMPLIANCE_SECTION`（不阻塞阶段一预制 `errors=0`，但核查表标 `×` 仍报 `CROSS_WITHOUT_OPINION` `ERROR`）。退出码 0 表示 0 个 ERROR，2 表示存在 ERROR，1 为参数错误。
+- `python tools/batch_lint.py <批次目录或总目录> [--profile 项目配置.json] [--stage auto|PAYMENT|INITIAL] [--json 报告.json]`：零配置批量交付体检器，无需手写逐批坐标 JSON 即可自动核对文件完备性、串批与残留占位、两项`及`/三项`、`连词与标题折行、禁用词与抑制清单、金额大写及基本情况分项合计闭合、非零核减未写原因（`FEE_DELTA_MISSING_REASON`）、下划线与 `eastAsia` 字体、附表与审核表页眉一致、核查表阶段/第39/48行/可见行留空（`CHECKLIST_BLANK_ITEM_ROW`）/`×` 与意见条号及对象交叉核验（`CHECKLIST_OPINION_REF_INVALID`、`CHECKLIST_OPINION_REF_MISMATCH`）、审核表错值/页眉与第1行双标题（`DOUBLE_TITLE`、`MISSING_HEADER`）/数字格式（`MONEY_NUMBER_FORMAT`）/打印区域（含逗号多区）/缩放口径（`fitToPage` 与百分比 `scale` 并存报 `CONFLICTING_PAGE_SETUP`、缺单页宽报 `MISSING_FIT_TO_WIDTH`、土地多分区明细残留分列符报 `UNEXPECTED_COL_BREAKS`、打印区域退化成单段整表报 `DETAIL_SINGLE_PRINT_RUN`，`打印_` 辅助表跳过）/辅助列隐藏/空行残留数，以及意见位数标签/多余引号（`OPINION_STYLE_DIGIT_COUNT_TAG`、`OPINION_STYLE_QUOTED_VALUE`）与标点编号。当合规性审查/初审正文为空或`待补充`占位且无编号意见时触发 `WARN: BLANK_COMPLIANCE_SECTION`（不阻塞阶段一预制 `errors=0`，但核查表标 `×` 仍报 `CROSS_WITHOUT_OPINION` `ERROR`）。退出码 0 表示 0 个 ERROR，2 表示存在 ERROR，1 为参数错误。
   - **按实际栏目识别，不按固定坐标**：从工作簿真实表头与合并区域建立“类别／金额／标准／数量／面积／辅助”栏目映射。金额小数位只查实际金额栏（标准、单价、面积、数量不再误判）；旧版坟墓汇总（`D` 穴数、`F` 送审金额、`I` 审核金额）与现行模板两套布局都能定位送审／审核金额；明细表删除整个板块后其余板块整块移列（如竹果木移到 `AD:AP`、辅助字段移到 `AU:AY`）仍按表头识别；辅助列按表头关键词定位并检查隐藏（找不到辅助列时给 `AUX_COLUMNS_NOT_FOUND` 提示，而不是按不存在的 `BL:BP` 报错）；确实无法识别布局时报 `UNKNOWN_AUDIT_LAYOUT` 并在类别联动上记待核，**不默认“本批无竹果木／无青苗”**。隐藏区域照常检查：错误值与公式文本中的 `#REF!` 都会报（`EXCEL_ERROR_VAL`、`BROKEN_FORMULA_REFERENCE`），缺缓存照常提示。
   - **`×` 与意见的覆盖联动**：每个标 `×` 的行必须能用说明列“见意见第N条”或项目 Profile 的 `checklist.cross_row_map` 指明由哪条意见覆盖；说明缺失且无内部映射报 `CROSS_ROW_WITHOUT_MAPPING`，内部映射指向的意见里找不到对应对象报 `CROSS_ROW_MAPPING_UNMATCHED`，同一意见被多行引用而说明列未写覆盖范围（整卷/随卷/附件）时提示 `CROSS_OPINION_SCOPE_UNDECLARED`。一个“缺协议整卷”问题可以对应其随卷附件缺失，但映射必须逐行写明，不得用一条意见笼统覆盖所有 `×`。
 
@@ -124,7 +125,9 @@ materials 的 carrier=electronic/scan/both/na/missing/unknown，content_status �
 
 类别以模板清单为准，`categories` 填本批实际类别。阶段为 INITIAL / PAYMENT / SETTLEMENT，`end_rows` 填合计前最后一行。土地的 `title` 是经认可的项目简称及批次组成的标题前缀，省略时取项目与批次；工具追加 `compensation_name` 与“审核汇总表”或“审核明细表”。`margins_mm` 可覆盖边距。行政村以本批原件为准。
 
-`python tools/office_export.py --config 导出配置.json --output 新导出目录 --engine wps` 使用独立 WPS 实例；交付给 Excel 用户时选择 `--engine excel`。需相应桌面软件及 Windows pywin32。程序按布局重算、保存、重新打开并导出 PDF。土地汇总设置横纵各一页，明细按指定列分区并允许纵向续页；在选定软件中出现意外横向断页时收紧明细缩放。导出目录的工作簿是带重算缓存的待发布候选。
+落盘只保留一种缩放口径：设百分比 `scale` 的表明细与汇总同时把 `pageSetUpPr.fitToPage` 置 `False` 并清空 `fitToWidth`/`fitToHeight`（不保留模板继承的冲突态）；坟墓、房屋走单页宽（`fitToPage=True`、`scale=None`、`fitToWidth=1`，明细 `fitToHeight=0` 允许纵向续页、汇总 `fitToHeight=1`），并清空模板继承的手动分列符。土地明细按“土地／青苗／竹果木”可见大分区各成一段打印区域，整块隐藏的分区不占段，合计与备注并入最后一段。`batch_lint.py` 对可见审核表核对这套口径：`fitToPage=True` 与百分比 `scale` 并存报 `CONFLICTING_PAGE_SETUP`，`fitToPage=True` 但 `fitToWidth` 缺失或非正报 `MISSING_FIT_TO_WIDTH`；土地多分区明细残留手动分列符报 `UNEXPECTED_COL_BREAKS`，打印区域段数少于可见分区数（退化成单段整表）报 `DETAIL_SINGLE_PRINT_RUN`。`打印_` 辅助表不参与这几条门禁。
+
+`python tools/office_export.py --config 导出配置.json --output 新导出目录 --engine wps` 使用独立 WPS 实例；交付给 Excel 用户时选择 `--engine excel`。需相应桌面软件及 Windows pywin32。程序按布局重算、保存、重新打开并导出 PDF。土地汇总设置横纵各一页，明细按指定列分区并允许纵向续页；在选定软件中出现意外横向断页时收紧明细缩放。导出目录的工作簿是带重算缓存的待发布候选。归属探测只在应用自身 `Hwnd`/文档窗口 `Hwnd` 上取 `GetWindowThreadProcessId` 反证；`Windows`/`Documents` 存在却读不到 `Count`（含 Count getter 抛出的 `AttributeError`，只有静态确实没定义 Count 的替身才视为 0）、或计数为正却取不到句柄时直接报 `OfficeOwnershipError`，绝不回落到 `Documents.Add()`。读完哨兵窗口 `Hwnd` 立即丢弃本地 window 引用，`finally` 再清空 window/reference/document/application（application 的 Documents 集合可能仍持有未关闭哨兵）。已证明归属后哨兵文档 `Close(False)` 失败时只把错误格式化为字符串再 `from None` 抛出，不带原异常链，文档对象可被回收。归属探测前的进程快照任何异常（含 `ImportError`）都包装成 `OfficeOwnershipError`，pywin32 是否安装只由验收入口 `com_environment()` 判定。
 
 ```json
 {
@@ -151,6 +154,36 @@ Gemini 分组结果：`python tools/check_outputs.py split --input 批次清单.
 
 ## 回归与公开包
 
-将 LAND_AUDIT_TEST_DIR 设置为本次工作目录，运行 `python -m unittest discover -s tools/tests`；测试只清自己的临时样本。选配 LAND_AUDIT_GEMINI_BRIDGE 指向已有本机 Gemini CLI 可运行模拟恢复和真实多进程锁测试，不上传业务。
+测试分三层，标记在 `tools/tests/conftest.py` 集中登记，`pytest.ini` 只声明标记名；测试模块不导入 pytest，`python -m unittest discover -s tools/tests` 照旧可用。
+
+- `-m fast`（别名 `-m ast`）：决策快测，覆盖规则/格式判定、竹果木档位与密度、土地汇总、引用修复、PDF 分卷计划与限额直通、版本与哈希校验。不碰 Office、浏览器、子进程与真实锁等待，目标 8 秒内。
+- `-m serial`：必须串行，含 Windows 文件占用与独占句柄、共享浏览器锁、子进程启动、真实等待。
+- `-m office_real`：真实 Office/WPS 验收入口，未设 `LAND_AUDIT_OFFICE_REAL=1` 时跳过。
+
+将 LAND_AUDIT_TEST_DIR 设置为本次工作目录后：
+
+```powershell
+python -B -m pytest -p no:cacheprovider -q tools/tests -m fast --durations=15
+python -B -m pytest -p no:cacheprovider -q tools/tests            # 全量，须 0 failed
+python -B -m unittest discover -s tools/tests -p test_*.py        # 兼容入口
+```
+
+pytest 只是开发与验收依赖，运行工具链本身不需要；`-m fast` 的节点名单在 `tools/tests/conftest.py` 维护，新增缓慢用例时把它留在集成层即可。
+
+`python tools/bench_performance.py --baseline 改前快照 --candidate 当前树 --manifest 基准清单.json --work-dir 新目录 --scenarios patch,stage1-5,stage1-10,pdf-fit,pdf-large,pytest,pytest-fast,stage1 --repeat 5 --report 报告.json` 用同一份清单在改前改后两棵树分别冷跑。
+
+- **同覆盖面**：`pytest` 先收集两棵树的用例节点，只跑交集；`pytest-fast` 只跑候选 `fast` 名单中基线也有的节点，单独统计，绝不拿候选快测对比基线全量。基线自身就不稳的节点用 `--exclude-nodes` 或清单 `exclude_nodes` 在**两棵树**同时排除，并在 `coverage.excluded_flaky_in_baseline` 原样列出。
+- **逐轮逐节点结果**：每轮 pytest 写 JUnit XML 记录每个用例的 passed/failed/skipped。缺 JUnit、解析为空或 XML 编码未知（`LookupError`）都直接判该轮失败（不凭退出码 0 放行）；JUnit 的 `classname::name` 必须与请求的用例节点**逐一对应**（`tools/tests/a.py::Cls::test_x` → `tools.tests.a.Cls::test_x`）。节点收集与映射只对首个 `[` 之前的路径/类名做分隔符归一和 `::` 拆分，参数化 `[...]` 内的 `::`、反斜杠原样保留；缺节点或多出节点分别列 `missing_nodes`/`unexpected_nodes` 并判该轮失败。同一棵树各轮之间、以及基线与候选同一轮次之间，逐节点状态必须完全一致，否则标 failed 不可比，并列出变化节点。
+- **候选全量回归门**：默认额外跑一次不计时的候选全量，除退出码 0 外还要求 JUnit 非空且无缺节点；候选收集到 **0 个节点**也判 `failed`（不能以 `skipped` 放行空套件），任何失败传到总退出码（`--skip-regression` 可关）。
+- **冷暖双向实测**：PDF 场景按每轮报告的 `cache_hit` 归类为 `no-cache`/`cold`/`warm`。在支持扩展策略（`--size-policy`）的树上，`cache_hit` 必须是真实布尔值：缺字段、字符串 `"false"`/`"true"`、`0`/`1` 或 `None` 一律记录错误并判场景失败，不做 `bool()` 强转；旧树没有该字段且根本不跑缓存，此时按无缓存对照处理。计划冷建却命中、计划热跑却未命中、无缓存对照却命中，任一方向不符都直接判失败；每个 `<样本>::<模式>` 的成功轮数必须等于 `--repeat`。样本键用清单条目 `id`，未给则 `<file>@<max_bytes>`，同一原件不同限额不会混成一个指标；报告同时保留 `file` 与 `max_bytes`。
+- **失败即非零**：任一场景失败保留完整错误明细（含 pytest 失败节点、stage1 stderr），不进加速比表，`main` 返回非零；对比表中任一侧 status 非 `ok` 且不是双方都 `skipped` 时，条目一律记 `failed`（附两侧 status），绝不借用另一侧的 `ok`；未就绪入口记 `skipped` 并注明缺哪个入口。
+- **真实分阶段计时**：工具通过 `tools/stage_timings.py` 的 `with stage(...)` 记录 unpack/inspect/extract/fact/build/checklist/recalc/export/render/lint/integrity 等，设置 `LAND_AUDIT_TIMINGS` 后落盘，基准报告汇总到 `stages`。父子阶段不重复计算（子阶段耗时从父阶段扣除，`begin/end` 与 `replace_stage()` 也计入父级）；`build_audit_table` 自报的 `build_seconds`/`recalc_seconds` 先 `replace_stage('build', …)` 再用 `record_child('recalc', …)` 计入外层，`total` 的独占时间因此不会重复包含 recalc。`replace_stage()` 在已有落盘段时只替换新的未提交部分，`COMMITTED` 绝不倒退，无新段直接替换会报错。`flush()` 只提交增量且**真正写盘成功后才提交**（无目标路径、未写磁盘时不推进 `COMMITTED`），通过同目录临时文件 + `os.replace` 原子落盘，失败时清理临时文件、保留磁盘原文件并保留进程内测量供重试；已有计时文件只有真正的 0 字节才当空文件，非空纯空白或非有效 JSON 对象一律抛错而不是静默清空。pytest 场景是多次单测累加，不冒充单批成本，故不填 `stages`。
+
+清单示例见 `examples/bench_manifest.example.json`，`synthetic` 样本只在工作目录生成（可带随机图片造出超限多卷样本），不读业务原件。
 
 `python tools/build_public.py` 更新阅读版和清单；`python tools/public_check.py --release --manifest public_manifest.json --denylist 私有敏感词.json` 检查入口与模板齐全、清单完整、白名单文本和 Office 全包，报告不输出敏感命中原值。维护者仍需人工抽查。`python tools/build_public.py --zip 输出包.zip --denylist 私有敏感词.json` 严格按清单打包，包含各文件校验值；.local、凭据、真实原文和旧 Git 历史不入包。
+# 收件依据与回填
+
+两个阶段均输出 `checklist_receipts`。其中 `48/scan` 表示第 48 行扫描件还需回看，`legacy_unverified` 表示旧底稿没有逐行来源。可在 `checklist_spec.json` 的 `receipt_review` 查看本批相对路径。独立文件名可确认对应载体已收；合卷内的照片、权属协议、证件与开户凭证逐项回源。一次外部意见录入完成后仍需单列未核收件项。
+
+回看后在阶段二原有 findings JSON 中填写 `checklist_updates`。例如 `{"checklist_updates":{"48":{"scan":"√","reviewed_sources":{"scan":[{"file":"照片/地块甲.jpg"}]}}}}`。PDF 依据另写从 1 起算的物理页 `"page": 3`；确认全批已查且未附的可选材料填 `"scan":"/"`，对应依据可用 `[{"scope":"batch"}]`。路径和页码会校验，照片的对象、用途及协议签章须由回看原件的人判断。

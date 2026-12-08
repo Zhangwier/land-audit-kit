@@ -138,6 +138,60 @@ def _is_ignored_file(path: Path) -> bool:
     return low.startswith("~$") or low.startswith("backup")
 
 
+# 表尾说明/签章行：不是补偿对象，不能当地号、村名或权利人参与跨表比对。
+_FOOTER_LABEL_RE = re.compile(
+    r"^(?:小计|合计|总计|注[:：]|说明[:：]|制表|测绘(?:公司|单位)|审核|复核|签字|盖章|"
+    r"村[（(]居[)）]委会|被征地集体|法定代表人|负责人)"
+)
+_NAME_LEAF_RE = re.compile(r"(?:权利人|管理人|户主|姓名|迁坟人|领款人|收款人|权属人|所有权人)$")
+_LOCATION_LEAF_RE = re.compile(r"位置|山名|坐落|迁出地|安葬地|墓址|地名|所在村|所属村")
+
+
+def _compact_text(text: Any) -> str:
+    return re.sub(r"\s+", "", str(text or ""))
+
+
+def _is_footer_label(text: Any) -> bool:
+    compact = _compact_text(text)
+    if not compact:
+        return False
+    if re.fullmatch(r"年?月?日?|年月日", compact):
+        return True
+    return bool(_FOOTER_LABEL_RE.match(compact))
+
+
+def _row_is_footer(sh: "SheetData", row: int, max_col: int = 3) -> bool:
+    for c in range(1, min(max_col, sh.ncols) + 1):
+        if _is_footer_label(sh.val(row, c)):
+            return True
+    return False
+
+
+def _parcel_key(text: Any) -> str:
+    """跨表比对用地号键：去掉内部换行/空白（``LCLZLsbt\\n87-1`` → ``LCLZLsbt87-1``）。"""
+    return re.sub(r"\s+", "", str(text or ""))
+
+
+def _name_tokens(text: Any) -> set[str]:
+    """共有人姓名按常见分隔符归一化，避免“甲、乙”与“甲 乙”被判成不同权利人。"""
+    parts = [p for p in re.split(r"[、,，;；/\s\u3000]+", str(text or "")) if p]
+    return set(parts) or ({str(text).strip()} if str(text or "").strip() else set())
+
+
+def _name_key(text: Any) -> str:
+    """姓名比对键：去掉顿号/逗号/分号/空白等分隔符，共有人顺序与分隔写法不影响相等判定。"""
+    return re.sub(r"[、,，;；/\s\u3000]+", "", str(text or ""))
+
+
+def _name_keys(text: Any) -> set[str]:
+    return {_name_key(p) for p in _name_tokens(text) if _name_key(p)}
+
+
+def _column_is_location(col_paths: dict[int, list[str]], col: int) -> bool:
+    parts = col_paths.get(col) or []
+    return bool(parts and _LOCATION_LEAF_RE.search(parts[-1]))
+
+
 def _load_xlsx(path: Path) -> list[SheetData]:
     sheets: list[SheetData] = []
     wb_v = load_workbook(path, data_only=True)
@@ -182,10 +236,20 @@ def _load_xls(path: Path) -> tuple[list[SheetData], str | None]:
         return [], f"{path.name}: 缺少 xlrd 依赖，无法读取旧版 .xls"
 
     raw_bytes = path.read_bytes()
+
+    def _encrypted_hint(first_exc: Exception) -> str:
+        return (
+            f"{path.name}: 该 .xls 已加密（被密码保护，{type(first_exc).__name__}: {first_exc}），"
+            "本工具无法读取；请用 WPS/Excel 打开后另存为“未加密”的只读副本再复核，"
+            "不要直接据此认定缺件或金额为零"
+        )
+
     book = None
+    first_exc: Exception | None = None
     try:
         book = xlrd.open_workbook(file_contents=raw_bytes, formatting_info=True)
-    except Exception:
+    except Exception as exc:
+        first_exc = exc
         try:
             book = xlrd.open_workbook(file_contents=raw_bytes, formatting_info=False)
         except Exception:
@@ -201,7 +265,13 @@ def _load_xls(path: Path) -> tuple[list[SheetData], str | None]:
                     book = xlrd.open_workbook(file_contents=dec_bytes, formatting_info=True)
                 except Exception:
                     book = xlrd.open_workbook(file_contents=dec_bytes, formatting_info=False)
+            except ImportError as exc:
+                if "encrypt" in str(first_exc).lower():
+                    return [], _encrypted_hint(first_exc) + f"（缺 msoffcrypto 依赖：{exc}）"
+                return [], f"{path.name}: 无法解密或读取 .xls ({type(exc).__name__}: {exc})"
             except Exception as exc:
+                if "encrypt" in str(first_exc).lower():
+                    return [], _encrypted_hint(first_exc)
                 return [], f"{path.name}: 无法解密或读取 .xls ({type(exc).__name__}: {exc})"
 
     sheets: list[SheetData] = []
@@ -239,7 +309,10 @@ def _detect_header_region(sh: SheetData) -> tuple[int | None, int | None, int | 
 
     merged_end = hdr_start
     for r1, c1, r2, c2 in sh.merged:
-        if hdr_start <= r1 <= hdr_start + 2 and r2 <= hdr_start + 4 and c1 <= 20:
+        # 只认从表头首行起始的纵向合并（父标题把列铺到各子行）。
+        # 旧条件把明细区的“地号/面积”合并也算进来（如竹果木明细表 A5:A6、A7:A8），
+        # data_start 被推到合并结束之后，前几行数据被整段跳过、金额读成 0。
+        if r1 == hdr_start and r2 <= hdr_start + 3 and c1 <= 20:
             merged_end = max(merged_end, r2)
     data_start = merged_end + 1
     while data_start <= min(hdr_start + 5, sh.nrows):
@@ -297,7 +370,13 @@ def _map_columns(kind: str, col_paths: dict[int, list[str]]) -> dict[str, Any]:
         leaf = parts[-1]
         if "地号" in full and "parcel" not in cols:
             cols["parcel"] = c
-        if leaf in {"姓名", "户主", "权利人", "权属人", "所有权人", "领款人", "收款人"} and "name" not in cols:
+        # 权利人列只认明确的身份列头；位置/山名/坐落/迁出地点是地点列，
+        # 绝不能当权利人（否则同山名多户的身份证/电话会被判成“同一人前后不一”）。
+        if (
+            "name" not in cols
+            and _NAME_LEAF_RE.search(leaf)
+            and not _LOCATION_LEAF_RE.search(leaf)
+        ):
             cols["name"] = c
         if any(k in full for k in ("身份证", "公民身份号码")) and "id" not in cols:
             cols["id"] = c
@@ -326,7 +405,9 @@ def _map_columns(kind: str, col_paths: dict[int, list[str]]) -> dict[str, Any]:
                 cols["area_total"] = c
             for cls_idx, cname in enumerate(CLASS_NAMES):
                 if leaf == cname or (cname == "农用地" and leaf == "农用地"):
-                    cols["classes"][cls_idx] = c
+                    # 表头纵向合并时同一标题会被解析到多列（如“未利用地”G5:H5），
+                    # 只取最左一列；否则右侧空列会覆盖真实数据列，地类和恒为 0。
+                    cols["classes"].setdefault(cls_idx, c)
             if is_land_subtotal:
                 cols["land_subtotal"] = c
             elif has_land_seg:
@@ -357,7 +438,7 @@ def _map_columns(kind: str, col_paths: dict[int, list[str]]) -> dict[str, Any]:
                     cols["pond_amt"] = c
             elif "青苗补偿金额" in leaf:
                 cols["crop_subtotal"] = c
-            elif "竹果木" in full:
+            elif "竹果木" in full or "果树林木" in full or "林木竹" in full or "果树" in full:
                 if "面积" in leaf:
                     cols["tree_area"] = c
                 elif "品名" in leaf or "树种" in leaf:
@@ -394,7 +475,8 @@ def _map_columns(kind: str, col_paths: dict[int, list[str]]) -> dict[str, Any]:
                     cols["area_total"] = c
             for cls_idx, cname in enumerate(CLASS_NAMES):
                 if leaf == cname:
-                    cols["classes"][cls_idx] = c
+                    # 同上：纵向合并表头会重复解析，取最左列，避免右侧空列覆盖
+                    cols["classes"].setdefault(cls_idx, c)
             if is_land_subtotal:
                 cols["land_subtotal"] = c
             elif has_land_seg:
@@ -950,9 +1032,19 @@ def audit_batch(
             if r in sh.hidden_rows:
                 continue
             p_col = cols.get("parcel", 1)
-            n_col = cols.get("name", 2)
+            # 没有明确的权利人列才退回第 2 列；第 2 列是“位置/山名/坐落”等地点列时
+            # 一律不取名（坟墓登记表第 2 列正是位置，曾被当成权利人）。
+            if "name" in cols:
+                n_col = cols["name"]
+            elif not _column_is_location(col_paths, 2):
+                n_col = 2
+            else:
+                n_col = None
             raw_pid = _clean_text(sh.val(r, p_col))
-            raw_name = _clean_text(sh.val(r, n_col))
+            raw_name = _clean_text(sh.val(r, n_col)) if n_col else ""
+            if _row_is_footer(sh, r):
+                continue
+            pid_key = _parcel_key(raw_pid)
 
             # Check if village subheader inside table (only col 1 populated)
             if raw_pid and not raw_name and all(sh.val(r, cc) in (None, "") for cc in range(2, min(sh.ncols + 1, 30))):
@@ -962,8 +1054,8 @@ def audit_batch(
                 continue
             row_count += 1
 
-            same_parcel = (not raw_pid) or (raw_pid == prev_parcel)
-            pid = raw_pid or prev_parcel
+            same_parcel = (not pid_key) or (pid_key == prev_parcel)
+            pid = pid_key or prev_parcel
             pname = raw_name or (prev_name if same_parcel else "")
             if pid:
                 prev_parcel = pid
@@ -1145,6 +1237,7 @@ def audit_batch(
                         "area": eff_area or Decimal("0"),
                         "land_amt": (l_amt or Decimal("0")) + (r_amt or Decimal("0")),
                         "crop_amt": (c_amt or Decimal("0")) + (p_amt or Decimal("0")),
+                        "pond_amt": p_amt or Decimal("0"),
                         "tree_amt": t_amt or Decimal("0"),
                         "grand_total": g_tot if g_tot is not None else ((l_amt or Decimal("0")) + (r_amt or Decimal("0")) + (c_amt or Decimal("0")) + (p_amt or Decimal("0")) + (t_amt or Decimal("0"))),
                         "loc": sh.loc(r, p_col),
@@ -1224,14 +1317,22 @@ def audit_batch(
     if sum_groups and det_groups:
         sum_map = sum_groups[0]["parcels"]
         multi_det = len(det_groups) > 1
-        for grp in det_groups:
+        det_sets = [set(g["parcels"]) for g in det_groups]
+        for gi, grp in enumerate(det_groups):
             det_map = grp["parcels"]
+            # 同一批的“八方签字打印”页只印部分地号，是正表的子集，不能据此判
+            # “汇总表有而明细表缺”；只有独立正表才做完整性比对。
+            partial_subset = any(det_sets[gi] < other for other in det_sets)
             src_tag = f"（来源: {', '.join(grp['sources'])}）" if multi_det else ""
             for pid in sorted(set(sum_map) | set(det_map)):
+                if _is_footer_label(pid):
+                    continue
                 if pid not in sum_map:
                     add("CROSS_TABLE", "ERROR", "PARCEL_ONLY_IN_DETAIL", f"地号 {pid} 存在于土地明细表，但汇总表缺失{src_tag}", det_map[pid][0]["loc"])
                     continue
                 if pid not in det_map:
+                    if partial_subset:
+                        continue
                     add("CROSS_TABLE", "ERROR", "PARCEL_ONLY_IN_SUMMARY", f"地号 {pid} 存在于汇总表，但土地明细表缺失{src_tag}", sum_map[pid][0]["loc"])
                     continue
                 s_area = sum((x["area"] for x in sum_map[pid]), Decimal("0"))
@@ -1244,10 +1345,22 @@ def audit_batch(
                     add("CROSS_TABLE", "ERROR", "CROSS_LAND_AMT_MISMATCH", f"地号 {pid} 汇总表土地留用地金额({s_land:.2f})与土地明细表({d_land:.2f})不一致{src_tag}", sum_map[pid][0]["loc"])
                 s_crop = sum((x["crop_amt"] for x in sum_map[pid]), Decimal("0"))
                 d_crop = sum((x["crop_amt"] for x in det_map[pid]), Decimal("0"))
-                if abs(s_crop - d_crop) > Decimal("0.02"):
-                    add("CROSS_TABLE", "ERROR", "CROSS_CROP_AMT_MISMATCH", f"地号 {pid} 汇总表青苗金额({s_crop:.2f})与土地明细表({d_crop:.2f})不一致{src_tag}", sum_map[pid][0]["loc"])
-                s_names = {x["name"] for x in sum_map[pid] if x["name"]}
-                d_names = {x["name"] for x in det_map[pid] if x["name"]}
+                crop_gap = s_crop - d_crop
+                if abs(crop_gap) > Decimal("0.02"):
+                    # 鱼塘水面并入青苗列：汇总表青苗金额 = 明细青苗 + 汇总表水面部分金额。
+                    s_pond = sum((x.get("pond_amt") or Decimal("0") for x in sum_map[pid]), Decimal("0"))
+                    if s_pond and abs(crop_gap - s_pond) <= Decimal("0.02"):
+                        add(
+                            "CROSS_TABLE",
+                            "INFO",
+                            "CROSS_CROP_AMT_POND_MERGED",
+                            f"地号 {pid} 汇总表青苗金额({s_crop:.2f})比土地明细表({d_crop:.2f})多出的 {crop_gap:.2f} 与汇总表鱼塘水面金额({s_pond:.2f})一致，按“鱼塘水面并入青苗列”理解，不记硬错误；请核水面部分是否另行列示",
+                            sum_map[pid][0]["loc"],
+                        )
+                    else:
+                        add("CROSS_TABLE", "ERROR", "CROSS_CROP_AMT_MISMATCH", f"地号 {pid} 汇总表青苗金额({s_crop:.2f})与土地明细表({d_crop:.2f})不一致{src_tag}", sum_map[pid][0]["loc"])
+                s_names = set().union(*(_name_keys(x["name"]) for x in sum_map[pid]))
+                d_names = set().union(*(_name_keys(x["name"]) for x in det_map[pid]))
                 if s_names and d_names and not (s_names & d_names):
                     add("CROSS_TABLE", "ERROR", "CROSS_OWNER_MISMATCH", f"地号 {pid} 汇总表户主({','.join(sorted(s_names))})与明细表({','.join(sorted(d_names))})不一致{src_tag}", sum_map[pid][0]["loc"])
 
